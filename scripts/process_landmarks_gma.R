@@ -165,7 +165,7 @@ coords_tbl <- gm_step4_tidy_coords_external(Y.gpa$coords)
 coords_tbl
 
 site_count <- coords_tbl %>%
-  select(site,
+  dplyr::select(site,
          specimen) %>%
   distinct() %>%
   group_by(site) %>%
@@ -177,7 +177,7 @@ site_count <- coords_tbl %>%
 site_count
 
 sex_count <- coords_tbl %>%
-  select(
+  dplyr::select(
     site,
     sex,
     specimen
@@ -615,73 +615,18 @@ for (group_name in names(pca_results_resid_category)) {
     paste0("pca_34", group_suffix),
     "png", "external", width = 3500, height = 3000
   )
-  save_output(
-    pca_result$plot_pca_56,
-    paste0("pca_56", group_suffix),
-    "png", "external", width = 3500, height = 3000
-  )
+#   save_output(
+#     pca_result$plot_pca_56,
+#     paste0("pca_56", group_suffix),
+#     "png", "external", width = 3500, height = 3000
+#   )
 }
 
-
-#### CVA with residuals ####
-
-cva_results_resid_site <- gm_step12_cva_site(
-  shape_size_adjusted,
-  spec_meta
-)
-
-cva_site <- cva_results_resid_site$cva
-cva_plot_site <- cva_results_resid_site$plot
-cva_scores_site <- cva_results_resid_site$scores_tbl
-
-
-
-cva_accuracy <- gm_step12_1_cva_classify(
-  cva_site,
-  shape_size_adjusted,
-  spec_meta,
-  dimnames(shape_size_adjusted)[[3]]
-)
-
-cva_accuracy
-
-# Make shapes at ends of CVA axes #
-
-shape_cv_plots <- gm_step13_cva_end_shapes(
-  shape_resid = shape_size_adjusted,
-  cva_fit = cva_results_resid_site$cva,
-  outline_edges = outline_edges
-)
-
-# Corner shapes in CVA CV1–CV2 space 
-
-shape_cv_corner_plots <- gm_step14_cva_corner_shapes(
-  shape_resid = shape_size_adjusted,
-  cva_fit = cva_results_resid_site$cva,
-  outline_edges = outline_edges
-)
-
-# Arrange shapes around the CVA plot
-
-cva_layouts <- gm_step15_arrange_cva_shapes(
-  plot_cva = cva_results_resid_site$plot,
-  shapes_cv = shape_cv_plots,
-  corner_shapes = shape_cv_corner_plots
-)
-
-cva_layouts
-
-
-save_output(cva_results_resid_site$plot, "cva_big_site", "png", "external", width = 3500, height = 3000)
-save_output(cva_layouts$full_layout, "cva_full_site", "png", "external", width = 5000, height = 3000)
-save_output(cva_layouts$shapes_only, "cva_site_shapes", "png", "external", width = 5000, height = 3000)
-
-#### CVA with category and category interactions ####
+#### CVA with interactions ####
 
 cva_group_specs <- list(
   category = "category",
-  site_category = c("site", "category"),
-  sex_category = c("sex", "category")
+  site_sex = c("sex", "site")
 )
 
 cva_results_resid_category <- lapply(names(cva_group_specs), function(group_name) {
@@ -725,11 +670,11 @@ for (group_name in names(cva_results_resid_category)) {
     paste0("cva_full", group_suffix),
     "png", "external", width = 5000, height = 3000
   )
-  save_output(
-    cva_layout$shapes_only,
-    paste0("cva_shapes", group_suffix),
-    "png", "external", width = 5000, height = 3000
-  )
+  # save_output(
+  #   cva_layout$shapes_only,
+  #   paste0("cva_shapes", group_suffix),
+  #   "png", "external", width = 5000, height = 3000
+  # )
 }
 
 #### Save objects ####

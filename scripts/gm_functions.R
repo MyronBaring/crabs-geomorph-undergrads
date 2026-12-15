@@ -2032,7 +2032,7 @@ gm_step11_1_geomorph_df_external <-
     
     spec_meta_df <-
       coords_tbl %>%
-      select(specimen, site, sex, category) %>%
+      dplyr::select(specimen, site, sex, category) %>%
       distinct()
 
     if (anyDuplicated(spec_meta_df$specimen)) {
@@ -3609,7 +3609,7 @@ save_output <-
         subdir <- "."
       }
       
-      out_path <- file.path("../plots/1-external-photo-morphometrics", subdir, 
+      out_path <- file.path("../plots/geometric_morphometrics", subdir, 
                             paste0("_", filename, ".png"))
       dir.create(dirname(out_path), showWarnings = FALSE, recursive = TRUE)
       

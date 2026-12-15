@@ -9,11 +9,17 @@ functions that keep repeated steps reusable.
 
 - `data/tps-files/` — raw TPS landmark files used by the script.
 - `data/` — other input data, including the specimen metadata CSV.
+- `data/trad_morphometrics.xlsx` — traditional linear measurements used by the
+  traditional-morphometrics script.
 - `scripts/process_landmarks_external.R` — the end-to-end analysis.
+- `scripts/trad_morphometrics_analysis.R` — analysis of traditional
+  measurements, including MANOVA, PCA, and CVA.
 - `scripts/gm_functions.R` — helper functions called by the analysis.
 - `data_processed/` — saved R objects and model caches.
 - `results/` — statistical results exported as CSV files.
 - `plots/1-external-photo-morphometrics/` — plots exported as PNG files.
+- `plots/traditional/` — plots exported by the traditional-morphometrics
+  analysis.
 
 ## Run the analysis
 
@@ -71,6 +77,66 @@ The script is organized into these stages:
 The script's section numbers skip some numbers because it reflects an evolving
 analysis. Follow the operations in the script rather than assuming every
 numbered step is present.
+
+## Traditional morphometrics analysis
+
+This separate workflow analyzes the measurements in
+`data/trad_morphometrics.xlsx`. It reads the `Morphometrics Tidy` sheet, applies
+log10 transforms to the selected measurements, tests the Site-by-Sex effects
+with a multivariate analysis of variance (MANOVA), and explores the data with
+PCA and CVA. It also makes residual and multivariate-outlier diagnostic plots
+and prints a descriptive summary in the R console.
+
+The script uses `readxl`, `tidyverse`, `car`, `MASS`, `broom`, and `patchwork`.
+Install any missing packages from the R console with
+`install.packages("package_name")`. Open
+`scripts/trad_morphometrics_analysis.R` in RStudio and run it from top to
+bottom. It attempts to set the working directory to `scripts/` when opened in
+RStudio; otherwise, set the working directory to `scripts/` first. The input
+and output paths are relative to that folder, so keep the repository structure
+intact.
+
+### Experiment with the traditional measurements
+
+Make a copy of the script before experimenting so you can compare your changes
+with the original analysis.
+
+- **Choose which traits to analyze.** Edit `trait_cols` near the top of the
+  script. Its values must match the spreadsheet column names after the script
+  removes the ` (cm)` suffix (for example, `FMSH`, `FW`, or `ICW`). The script
+  creates `log_cols` from this vector, and PCA uses those columns. The MANOVA
+  response list is written out explicitly in two `cbind(...)` expressions
+  (the `lm_multi` fit and the `manova()` call), so update both lists when
+  adding or removing traits. Keep at least two traits for the multivariate
+  analyses.
+- **Try excluding specimens.** A commented-out `filter()` line shows how to
+  remove specimens marked `"para"` in `Notes`. Change or uncomment this filter
+  to explore other subsets, and check that each selected trait has valid,
+  positive measurements before the log10 transformation.
+- **Change the terms being compared.** The MANOVA formula currently uses
+  `Site * Sex`, which tests both main effects and their interaction. Replace
+  `*` with `+` to test only additive effects. Make the same formula change in
+  both the `lm_multi` fit and the `manova()` call so the diagnostics and test
+  use the same terms. You can also change the factors in the formula if the
+  spreadsheet contains other suitable grouping columns; make sure the columns
+  are converted to factors in the data-preparation step.
+- **Explore transformations and scaling.** The script adds `log_` columns
+  with `log10()` before analysis. You can try analyzing raw measurements
+  instead, but update the MANOVA, PCA, and CVA inputs consistently. PCA centers
+  and scales each log-transformed trait with `prcomp(center = TRUE,
+  scale. = TRUE)`; try `scale. = FALSE` to see how the results change when
+  traits are not standardized.
+- **Adjust plots.** Change the `level` value in `stat_ellipse()` to alter the
+  ellipse level, or edit the color, shape, and point-size settings in the
+  relevant `ggplot()` calls. `arrow_scale` changes the size of the trait
+  loading arrows in the PCA biplot.
+
+After running the script, the MANOVA table is written to
+`results/trad_morph_results.csv`; the PCA score plot and biplot are written to
+`plots/traditional/`. The script also builds diagnostic and CVA plots, but only
+the two PCA plots are explicitly saved as files. Compare changed analyses with
+the original, and interpret results in light of which measurements and
+specimens you included.
 
 ## Helper functions: what they do
 
