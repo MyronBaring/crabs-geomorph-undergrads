@@ -7,29 +7,47 @@ functions that keep repeated steps reusable.
 
 ## Repository map
 
-- `data/tps-files/` — raw TPS landmark files used by the script.
-- `data/` — other input data, including the specimen metadata CSV.
-- `data/trad_morphometrics.xlsx` — traditional linear measurements used by the
-  traditional-morphometrics script.
-- `scripts/process_landmarks_external.R` — the end-to-end analysis.
-- `scripts/trad_morphometrics_analysis.R` — analysis of traditional
-  measurements, including MANOVA, PCA, and CVA.
-- `scripts/gm_functions.R` — helper functions called by the analysis.
-- `data_processed/` — saved R objects and model caches.
-- `results/` — statistical results exported as CSV files.
-- `plots/1-external-photo-morphometrics/` — plots exported as PNG files.
-- `plots/traditional/` — plots exported by the traditional-morphometrics
-  analysis.
+- `data/tps-files/` — raw TPS landmark files for the geometric-morphometric analysis.
+- `data/Crabs Undergrad Thesis Data - Bayawan City.csv` — specimen metadata source used during landmark processing.
+- `data/trad_morphometrics.xlsx` — traditional linear measurements.
+- `scripts/process_landmarks_gma.R` — main geometric-morphometric workflow.
+- `scripts/gm_functions.R` — geometric-morphometric helper functions used by the main workflow.
+- `scripts/trad_morphometrics_analysis.R` — traditional-morphometrics workflow.
+- `scripts/measure_landmark_lengths.R` — extracts selected distances from processed coordinates.
+- `scripts/measure_lengths_functions.R` — helper functions for landmark-distance calculation.
+- `data_processed/` — saved coordinate arrays, metadata, model objects, and caches.
+- `results/` — exported statistical tables as CSV files.
+- `plots/` — exported geometric and traditional-morphometric figures.
+
+## Scripts: purpose and order
+
+Run the scripts from the `scripts/` directory, or open them in RStudio and let
+their working-directory check run. Paths in these scripts are relative to
+`scripts/`.
+
+| Script | Purpose | Typical inputs | Main outputs |
+|---|---|---|---|
+| `process_landmarks_gma.R` | Reads TPS landmark files, runs GPA, tests allometry and group effects, and creates PCA, mean-shape, and CVA figures. | `data/tps-files/*.tps` | R objects in `data_processed/`, CSV tables in `results/`, and PNG plots in `plots/geometric_morphometrics/` |
+| `gm_functions.R` | Contains reusable functions sourced by `process_landmarks_gma.R`, including specimen parsing, coordinate tidying, GPA summaries, PCA/CVA, allometry tests, and plot/export helpers. | Objects produced by the main workflow | Tables and `ggplot` objects returned to the main script |
+| `trad_morphometrics_analysis.R` | Analyzes linear measurements with MANOVA, ANOVA/estimated marginal means, PCA, CVA, residual diagnostics, and species/sex comparisons. | `data/trad_morphometrics.xlsx` | CSV tables in `results/` and JPEG/PNG plots in `plots/traditional/` |
+| `measure_landmark_lengths.R` | Measures user-selected Euclidean distances in the processed coordinate array. | `data_processed/coords_array.rds` and `specimen_metadata.rds` | `data_processed/random_landmark_distances.csv` |
+| `measure_lengths_functions.R` | Provides the distance-calculation helpers called by `measure_landmark_lengths.R`. | Landmark-pair table and a GPA-aligned 3D coordinate array | A specimen-by-distance table |
+
+The recommended order is:
+
+1. Run `process_landmarks_gma.R`.
+2. Run `trad_morphometrics_analysis.R` independently if traditional measurements are needed.
+3. Run `measure_landmark_lengths.R` after the geometric-morphometric script has created `coords_array.rds` and `specimen_metadata.rds`.
 
 ## Run the analysis
 
 You will need R and the packages listed near the top of
-`scripts/process_landmarks_external.R`: `geomorph`, `tidyverse`, `janitor`,
+`scripts/process_landmarks_gma.R`: `geomorph`, `tidyverse`, `janitor`,
 `patchwork`, `ggrepel`, `dplyr`, `sf`, and `Morpho`. The script uses `pacman`
 to load (and, if needed, install) those packages. If `pacman` is not installed,
 install it once in the R console with `install.packages("pacman")`.
 
-Open `scripts/process_landmarks_external.R` in RStudio and run it from top to
+Open `scripts/process_landmarks_gma.R` in RStudio and run it from top to
 bottom. When opened in RStudio, the script attempts to set the working
 directory to its own folder. Otherwise, set the working directory to
 `scripts/` before running it: the script's input and output paths are relative
@@ -138,6 +156,134 @@ the two PCA plots are explicitly saved as files. Compare changed analyses with
 the original, and interpret results in light of which measurements and
 specimens you included.
 
+## Understanding `results/`
+
+The CSV tables contain the numerical products of the two analysis workflows.
+The leading underscore on some geometric-morphometric filenames is produced
+by the export helper and is not part of the statistical meaning.
+
+### Geometric morphometrics
+
+- `_fit_allom.csv` — Procrustes ANOVA for shape versus log centroid size.
+  It reports whether size explains a significant proportion of shape
+  variation. The `Pr(>F)` significance is permutation-based, and `Rsq`
+  gives the proportion of explained Procrustes variation.
+- `_fit_allom_group.csv` — allometry and group effects for the fitted
+  full allometry model. Inspect `log(Csize)`, `sex`, and `site` terms and
+  compare with the group-specific models printed in the R console.
+- `_site_resid.csv`, `_sex_resid.csv`, `_species_resid.csv`, `_category_resid.csv`
+  — shape differences among groups after size correction, tested one factor at
+  a time. Significant terms indicate differences in residual shape, not
+  differences in centroid size.
+- `_site_sex_species_add.csv`, `_site_species_resid.csv`,
+  `_sex_species_resid.csv`, `_full_resid.csv` — additive or interaction models
+  for combinations of site, sex, and species. A `sex:species`, `site:species`,
+  or other interaction term is evidence that shape differences between levels
+  of one factor depend on the other factor.
+- `_site_sex_category_add.csv` — additive sex/category model including their
+  interaction.
+
+For every geometric-morphometric table, `Df` is degrees of freedom, `SS` and
+`MS` are sums and mean sums of squares, `Rsq` is explained variation, `F` is the
+test statistic, `Z` is the effect-size statistic, and `Pr(>F)` is the
+permutation p-value. `Signif` contains conventional significance symbols:
+`***` below 0.001, `**` below 0.01, `*` below 0.05, and blank otherwise.
+
+### Traditional morphometrics
+
+- `trad_morph_results.csv` — Wilks' lambda MANOVA for `Site * Sex` across the
+  six log10 traits.
+- `trad_morph_species_manova.csv` — Wilks' lambda MANOVA for species differences.
+- `trad_morph_species_sex_manova.csv` — Wilks' lambda MANOVA for species, sex,
+  and their interaction.
+- `trad_dimensions_anova.csv` — univariate `Site * Sex` ANOVA results for each
+  linear trait.
+- `trad_dimensions_species_anova.csv` — species ANOVA results for each trait.
+- `trad_dimensions_species_sex_anova.csv` — species, sex, and interaction
+  ANOVA results for each trait.
+- `trad_dimensions_emmeans.csv` and the species variants — estimated marginal
+  means and confidence limits for each factor combination. `.group` labels mark
+  the compact-letter display; groups sharing a letter do not differ under the
+  output model's multiple-comparison grouping.
+- `trad_dimensions_vs_overall_mean.csv` — each site/sex estimated mean compared
+  with the overall mean, including absolute and percentage differences and
+  confidence limits.
+
+In the MANOVA CSV files, `Wilks` is the test statistic, `approx F` is the
+approximate F statistic, `num Df` and `den Df` are numerator and denominator
+degrees of freedom, and `Pr(>F)` is the p-value. In ANOVA CSV files, the `sig`
+column and p-value have the same practical interpretation: a small p-value
+supports an effect of the listed factor or interaction.
+
+## Understanding `plots/`
+
+### `plots/geometric_morphometrics/allometry/`
+
+- `_allometry_plot.png` — specimen regression scores against log centroid size
+  for the overall allometry model.
+- `_allometry_plot_site.png` — the same relationship with site groups separated
+  or highlighted. Use this to judge whether group slopes and intercept patterns
+  appear different; formal slope differences come from the allometry models,
+  not the plot alone.
+
+### `plots/geometric_morphometrics/mean-shapes/`
+
+The `*_mean_shape_*` plots show consensus landmark outlines averaged within
+the named grouping. Faceted plots compare groups side by side; `_overlay`
+plots place the outlines together. Differences in outline position or curvature
+visualize shape differences, while the fitted residual tables test whether
+those differences are statistically supported.
+
+### `plots/geometric_morphometrics/pca-cva/`
+
+- `_pca_big_*.png` — PCA score plots for PC1–PC2, grouped by sex, site, species,
+  or their interactions.
+- `_pca_full_*.png` — PCA scores combined with shapes at PC extremes or corners,
+  making the direction of shape change easier to interpret.
+- `_pca_34_*.png` — PC3–PC4 score plots.
+- `_pca_full_*_shapes.png` — shape-only panel for the corresponding PCA layout.
+- `_cva_big_*.png` — CVA score plots for predefined combinations of species,
+  site, and sex.
+- `_cva_full_*.png` — CVA scores combined with shape-change panels.
+
+PCA finds unsupervised axes of maximum shape variation: separation in a PCA
+plot does not by itself prove a significant group effect. CVA is supervised
+and maximizes separation among predefined groups, so apparent separation may
+be stronger than the PCA evidence and should be evaluated with the ANOVA
+tables and group sample sizes.
+
+### `plots/traditional/`
+
+- `trad_morph_pca.jpg` — PCA score plot for the log10 transformed traditional
+  traits, scaled for equal contribution. Ellipses summarize 68% site-by-sex
+  groups.
+- `trad_morph_pca_biplot.jpg` — PCA scores plus trait-loading arrows. Arrows
+  near each other indicate correlated loading directions; long arrows
+  contribute more strongly to the displayed PCs.
+- `trad_dimensions_*.png` — estimated trait means for site/sex/species
+  models. `_with_raw` panels include raw measurements, `_no_raw` panels show
+  model summaries only, and `_pct_diff_overall` shows percentage differences
+  from the overall mean.
+- `trad_dimensions_qc_*.png`, `trad_dimensions_species_qc_*.png`, and
+  `trad_dimensions_species_sex_qc_*.png` — residual diagnostic panels for
+  individual traits under the corresponding ANOVA models.
+
+## Saved R objects
+
+`data_processed/` contains the intermediate values used by later steps:
+
+- `raw_coords_array.rds` — original landmark coordinates after reading/cleanup.
+- `coords_array.rds` — size-corrected, processed coordinate array used by
+  downstream plots and `measure_landmark_lengths.R`.
+- `specimen_metadata.rds` — specimen, site, sex, species, and category metadata
+  aligned with the coordinate array.
+- `geomorph_data_frame.rds` — coordinates and factors formatted for
+  `geomorph` statistical models.
+- `pca_resid_results.rds` — saved PCA result for size-corrected shape.
+- `cache/*.rds` — cached allometry and residual test objects. If inputs or
+  permutation settings change, remove only the relevant cache file before
+  rerunning that section.
+
 ## Helper functions: what they do
 
 Most helpers return a **list** containing several related results. For example,
@@ -214,7 +360,7 @@ the PCA model, score table, and plots. Access a result with `$`, as in
   CV axes.
 - `save_output(object, filename, type, width, height, ...)` exports CSV tables
   or PNG plots. CSV files go to `results/`; PNG files go to the matching
-  subfolder under `plots/1-external-photo-morphometrics/`. For pairwise CSV
+  subfolder under `plots/geometric_morphometrics/`. For pairwise CSV
   output, `test.type` selects the comparison statistic and `p.adj` selects a
   multiple-testing correction method.
 

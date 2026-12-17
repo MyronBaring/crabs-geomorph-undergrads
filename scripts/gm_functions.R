@@ -3,7 +3,7 @@
 # Requires tidyverse, geomorph, and patchwork to be attached by the caller.
 
 
-gm_parse_specimen_external <-
+gm_parse_specimen <-
   function(data)
   {
     # browser()
@@ -18,14 +18,20 @@ gm_parse_specimen_external <-
           str_extract(specimen, "(?<=:[A-Z]{2})[A-Z]") == "M" ~ "male",
           TRUE ~ "unknown"
         ),
-        category= str_extract(specimen, "(?<=:[A-Z]{3})[A-Z]")
+        species = str_extract(specimen, "(?<=:[A-Z]{3})[A-Z]"),
+        species = case_when(
+          species == "T" ~ "tranquebarica",
+          species == "S" ~ "serrata",
+          species == "O" ~ "olivacea",
+          species == "U" ~ "unknown"
+        )
           )
 
    
    data_sparsed
   }
 
-gm_outline_edges_external <-
+gm_outline_edges <-
   function()
   {
     tribble(
@@ -64,12 +70,105 @@ gm_add_specimen_labels <-
     }
   }
 
+gm_category_settings <-
+  function(variable, categories)
+  {
+    settings <- switch(
+      variable,
+      site = list(colors = "site_colors", labels = "site_labels"),
+      sex = list(colors = "sex_colors", labels = "sex_labels"),
+      species = list(colors = "species_colors", labels = "species_labels"),
+      list(colors = NULL, labels = NULL)
+    )
+    categories <- unique(as.character(categories))
+
+    colors <- if (!is.null(settings$colors) && exists(settings$colors, inherits = TRUE)) {
+      get(settings$colors, inherits = TRUE)
+    } else {
+      NULL
+    }
+    if (is.null(colors)) {
+      colors <- stats::setNames(scales::hue_pal()(length(categories)), categories)
+    } else {
+      missing_colors <- setdiff(categories, names(colors))
+      if (length(missing_colors) > 0L) {
+        colors <- c(
+          colors,
+          stats::setNames(scales::hue_pal()(length(missing_colors)), missing_colors)
+        )
+      }
+      colors <- colors[categories]
+    }
+
+    labels <- if (!is.null(settings$labels) && exists(settings$labels, inherits = TRUE)) {
+      get(settings$labels, inherits = TRUE)
+    } else {
+      NULL
+    }
+    missing_labels <- setdiff(categories, names(labels))
+    if (length(missing_labels) > 0L) {
+      labels <- c(labels, stats::setNames(stringr::str_to_title(missing_labels), missing_labels))
+    }
+
+    list(colors = colors, labels = labels[categories])
+  }
+
+gm_group_color_variable <-
+  function(group_vars)
+  {
+    if ("site" %in% group_vars && "sex" %in% group_vars && !"species" %in% group_vars) {
+      return("site")
+    }
+    if ("species" %in% group_vars) {
+      return("species")
+    }
+    if ("site" %in% group_vars) {
+      return("site")
+    }
+    group_vars[[1]]
+  }
+
+gm_group_display_label <-
+  function(data, group_vars)
+  {
+    do.call(
+      paste,
+      c(
+        lapply(group_vars, function(variable) {
+          settings <- gm_category_settings(variable, data[[variable]])
+          unname(settings$labels[as.character(data[[variable]])])
+        }),
+        sep = " × "
+      )
+    )
+  }
+
+gm_ordination_aesthetics <-
+  function(group_vars)
+  {
+    group_vars <- as.character(group_vars)
+    color_var <- gm_group_color_variable(group_vars)
+    shape_var <- setdiff(group_vars, color_var)
+    list(
+      color_var = color_var,
+      shape_var = if (length(shape_var) == 1L) shape_var else NULL
+    )
+  }
+
+gm_shape_scale_values <-
+  function(categories)
+  {
+    categories <- unique(as.character(categories))
+    shapes <- c(16, 17, 15, 18, 3, 7, 8, 0)
+    stats::setNames(rep(shapes, length.out = length(categories)), categories)
+  }
+
 # Step 4: Turn GPA coordinates into a tidy tibble
 
-gm_step4_tidy_coords_external <-
+gm_step4_tidy_coords <-
   function(
     coords_array,
-    parse_specimen_fn = gm_parse_specimen_external
+    parse_specimen_fn = gm_parse_specimen
   )
   {
     coords_array %>%
@@ -87,7 +186,7 @@ gm_step4_tidy_coords_external <-
         specimen,
         value,
         sex,
-        category,
+        species,
         site
       ) %>%
       # distinct() %>%
@@ -101,10 +200,10 @@ gm_step4_tidy_coords_external <-
       mutate(y = -y)
   }
 # Step 5: Mean shape + all specimens plot
-gm_step5_mean_shape_plot_external <-
+gm_step5_mean_shape_plot <-
   function(
     coords_tbl,
-    outline_edges = gm_outline_edges_external(),
+    outline_edges = gm_outline_edges(),
     title = "Mean shape (red) with all aligned specimens"
   )
   {
@@ -197,467 +296,222 @@ gm_step5_mean_shape_plot_external <-
     )
   }
 
-# Step 6: Mean shape by era x site plot
+# Step 6: Mean shapes by one or more grouping variables
 
-gm_step6_mean_shape_by_group_external <-
+gm_step6_mean_shape_data <-
   function(
     coords_tbl,
-    outline_edges = gm_outline_edges_external()
+    group,
+    outline_edges = gm_outline_edges(),
+    facet_by = NULL,
+    color_by = NULL
   )
   {
+    if (length(group) == 0L || !all(group %in% names(coords_tbl))) {
+      stop("group must name one or more columns in coords_tbl")
+    }
+    facet_by <- facet_by %||% group
+    color_by <- color_by %||% gm_group_color_variable(group)
+    if (!all(facet_by %in% group)) {
+      stop("facet_by must be selected from group")
+    }
+    if (length(color_by) != 1L || !color_by %in% group) {
+      stop("color_by must name one column in group")
+    }
+
     coords_tbl_rot <- coords_tbl %>%
+      filter(if_all(all_of(group), ~ !is.na(.x))) %>%
       mutate(
         x_rot = -y,
-        y_rot =  x
+        y_rot = x
       )
-    
-    mean_shape_tbl_site <-
-      coords_tbl_rot %>%
-      group_by(site, landmark) %>%
+
+    if ("sex" %in% group) {
+      coords_tbl_rot <- coords_tbl_rot %>%
+        filter(sex != "unknown")
+    }
+    if (nrow(coords_tbl_rot) == 0L) {
+      stop("No coordinates remain for the requested grouping variables")
+    }
+
+    coords_tbl_rot$.group <- do.call(
+      paste,
+      c(lapply(coords_tbl_rot[group], as.character), sep = " × ")
+    )
+    coords_tbl_rot$.group_label <- gm_group_display_label(coords_tbl_rot, group)
+    coords_tbl_rot$.facet_label <- gm_group_display_label(coords_tbl_rot, facet_by)
+    coords_tbl_rot$.color_value <- as.character(coords_tbl_rot[[color_by]])
+
+    mean_shape_tbl <- coords_tbl_rot %>%
+      group_by(
+        across(all_of(group)),
+        .group,
+        .group_label,
+        .facet_label,
+        .color_value,
+        landmark
+      ) %>%
       summarise(
         x = mean(x_rot, na.rm = TRUE),
         y = mean(y_rot, na.rm = TRUE),
         .groups = "drop"
       )
-    
-    outline_mean_tbl_site <-
-      outline_edges %>%
-      tidyr::expand_grid(
-        site = unique(coords_tbl_rot$site)
-      ) %>%
-      left_join(
-        mean_shape_tbl_site,
-        by = c(
-          "site",
-          "from" = "landmark"
-        )
-      ) %>%
-      rename(
-        x_from = x,
-        y_from = y
-      ) %>%
-      left_join(
-        mean_shape_tbl_site,
-        by = c(
-          "site",
-          "to" = "landmark"
-        )
-      ) %>%
-      rename(
-        x_to = x,
-        y_to = y
+
+    group_metadata <- coords_tbl_rot %>%
+      distinct(
+        .group,
+        .facet_label,
+        .color_value
       )
-    
-    plot_mean_shape_site <- ggplot() +
+    color_settings <- gm_category_settings(
+      color_by,
+      group_metadata$.color_value
+    )
+
+    outline_mean_tbl <- outline_edges %>%
+      tidyr::expand_grid(.group = unique(mean_shape_tbl$.group)) %>%
+      left_join(
+        mean_shape_tbl %>% dplyr::select(.group, landmark, x, y),
+        by = c(".group", "from" = "landmark")
+      ) %>%
+      rename(x_from = x, y_from = y) %>%
+      left_join(
+        mean_shape_tbl %>% dplyr::select(.group, landmark, x, y),
+        by = c(".group", "to" = "landmark")
+      ) %>%
+      rename(x_to = x, y_to = y) %>%
+      left_join(group_metadata, by = ".group")
+
+    list(
+      coords_tbl = coords_tbl_rot,
+      mean_shape_tbl = mean_shape_tbl,
+      outline_mean_tbl = outline_mean_tbl,
+      group_labels = color_settings$labels,
+      group_colors = color_settings$colors,
+      group_color_title = stringr::str_to_title(color_by)
+    )
+  }
+
+gm_step6_mean_shape_by_group <-
+  function(
+    coords_tbl,
+    group,
+    outline_edges = gm_outline_edges(),
+    facet_by = NULL,
+    color_by = NULL
+  )
+  {
+    results <- gm_step6_mean_shape_data(
+      coords_tbl,
+      group,
+      outline_edges,
+      facet_by = facet_by,
+      color_by = color_by
+    )
+    group_label <- paste(group, collapse = " × ")
+
+    plot <- ggplot() +
       geom_point(
-        data = coords_tbl_rot,
-        aes(
-          x = x_rot,
-          y = y_rot,
-          color = site
-        ),
+        data = results$coords_tbl,
+        aes(x = x_rot, y = y_rot, color = .color_value),
         alpha = 0.15,
         size = 1
       ) +
       geom_segment(
-        data = outline_mean_tbl_site,
+        data = results$outline_mean_tbl,
         aes(
           x = x_from,
           y = y_from,
           xend = x_to,
           yend = y_to,
-          color = site,
-          group = interaction(site)
+          color = .color_value,
+          group = .group
         ),
         linewidth = 0.6
       ) +
       geom_point(
-        data = mean_shape_tbl_site,
-        aes(
-          x = x,
-          y = y,
-          color = site
-        ),
-        # color = "red",
+        data = results$mean_shape_tbl,
+        aes(x = x, y = y, color = .color_value),
         size = 1
       ) +
       geom_text(
-        data = mean_shape_tbl_site,
-        aes(
-          x = x,
-          y = y,
-          label = landmark,
-          color = site
-        ),
+        data = results$mean_shape_tbl,
+        aes(x = x, y = y, label = landmark, color = .group),
         vjust = -0.5,
         size = 3
       ) +
       coord_equal() +
+      facet_wrap(~.facet_label) +
       labs(
         x = "X (Procrustes)",
         y = "Y (Procrustes)",
-        title = "Mean shapes by site",
-        color = "Site"
+        title = paste("Mean shapes by", group_label),
+        color = group_label
+      ) +
+      scale_color_manual(
+        values = results$group_colors,
+        labels = results$group_labels,
+        name = results$group_color_title
       ) +
       theme_minimal() +
-      facet_wrap(~site)+
-      scale_color_manual(values = site_colors, labels = site_labels) +
       theme(
         plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 20, unit = "pt")),
         strip.text = element_blank(),
         legend.position = "bottom"
       )
-    
+
     list(
-      mean_shape_tbl = mean_shape_tbl_site,
-      outline_mean_tbl = outline_mean_tbl_site,
-      plot = plot_mean_shape_site
+      mean_shape_tbl = results$mean_shape_tbl,
+      outline_mean_tbl = results$outline_mean_tbl,
+      plot = plot
     )
   }
 
-gm_step6_mean_shape_by_group_sex <-
+gm_step6_mean_shape_by_group_unfaceted <-
   function(
     coords_tbl,
-    outline_edges = gm_outline_edges_external()
-  )
-  {
-    coords_tbl_rot <- coords_tbl %>%
-      mutate(
-        x_rot = -y,
-        y_rot =  x
-      ) %>%
-      filter (sex != "unknown")
-    
-    mean_shape_tbl_site <-
-      coords_tbl_rot %>%
-      group_by(sex, landmark) %>%
-      summarise(
-        x = mean(x_rot, na.rm = TRUE),
-        y = mean(y_rot, na.rm = TRUE),
-        .groups = "drop"
-      )
-    
-    outline_mean_tbl_site <-
-      outline_edges %>%
-      tidyr::expand_grid(
-        sex = unique(coords_tbl_rot$sex)
-      ) %>%
-      left_join(
-        mean_shape_tbl_site,
-        by = c(
-          "sex",
-          "from" = "landmark"
-        )
-      ) %>%
-      rename(
-        x_from = x,
-        y_from = y
-      ) %>%
-      left_join(
-        mean_shape_tbl_site,
-        by = c(
-          "sex",
-          "to" = "landmark"
-        )
-      ) %>%
-      rename(
-        x_to = x,
-        y_to = y
-      )
-    
-    plot_mean_shape_sex <- ggplot() +
-      geom_point(
-        data = coords_tbl_rot,
-        aes(
-          x = x_rot,
-          y = y_rot,
-          color = sex
-        ),
-        alpha = 0.15,
-        size = 1
-      ) +
-      geom_segment(
-        data = outline_mean_tbl_site,
-        aes(
-          x = x_from,
-          y = y_from,
-          xend = x_to,
-          yend = y_to,
-          color = sex,
-          group = interaction(sex)
-        ),
-        linewidth = 0.6
-      ) +
-      geom_point(
-        data = mean_shape_tbl_site,
-        aes(
-          x = x,
-          y = y,
-          color = sex
-        ),
-        color = "red",
-        size = 2
-      ) +
-      geom_text(
-        data = mean_shape_tbl_site,
-        aes(
-          x = x,
-          y = y,
-          label = landmark,
-          color = sex
-        ),
-        vjust = -0.5,
-        size = 3
-      ) +
-      coord_equal() +
-      labs(
-        x = "X (Procrustes)",
-        y = "Y (Procrustes)",
-        title = "Mean shapes by Sex",
-        color = "Sex"
-      ) +
-      facet_wrap(~sex)+
-      theme_minimal() +
-      theme(
-        plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 20, unit = "pt")),
-        strip.text = element_blank()
-      )
-    
-    list(
-      mean_shape_tbl = mean_shape_tbl_site,
-      outline_mean_tbl = outline_mean_tbl_site,
-      plot = plot_mean_shape_sex
-    )
-  }
-
-gm_step6_mean_shape_by_group_external_unfaceted <-
-  function(
-    coords_tbl,
-    outline_edges = gm_outline_edges_external(),
+    group,
+    outline_edges = gm_outline_edges(),
     linewidth = 1.5,
-    linealpha = 0.5
+    linealpha = 0.5,
+    color_by = NULL
   )
   {
-    coords_tbl_rot <- coords_tbl %>%
-      mutate(
-        x_rot = -y,
-        y_rot =  x
-      )
-    
-    mean_shape_tbl_site <-
-      coords_tbl_rot %>%
-      group_by(site, landmark) %>%
-      summarise(
-        x = mean(x_rot, na.rm = TRUE),
-        y = mean(y_rot, na.rm = TRUE),
-        .groups = "drop"
-      )
-    
-    outline_mean_tbl_site <-
-      outline_edges %>%
-      tidyr::expand_grid(
-        site = unique(coords_tbl_rot$site)
-      ) %>%
-      left_join(
-        mean_shape_tbl_site,
-        by = c(
-          "site",
-          "from" = "landmark"
-        )
-      ) %>%
-      rename(
-        x_from = x,
-        y_from = y
-      ) %>%
-      left_join(
-        mean_shape_tbl_site,
-        by = c(
-          "site",
-          "to" = "landmark"
-        )
-      ) %>%
-      rename(
-        x_to = x,
-        y_to = y
-      )
-    
-    label_tbl <- mean_shape_tbl_site %>%
+    results <- gm_step6_mean_shape_data(
+      coords_tbl,
+      group,
+      outline_edges,
+      color_by = color_by
+    )
+    group_label <- paste(group, collapse = " × ")
+
+    label_tbl <- results$mean_shape_tbl %>%
       group_by(landmark) %>%
-      summarise(x = mean(x), y = mean(y)) %>%
-      mutate(
-        x = case_when(
-          landmark == 9 ~ x - 0.002,
-          landmark == 24 ~ x + 0.01,
-          landmark == 26 ~ x + 0.01,
-          TRUE ~ x
-        ),
-        y = case_when(
-          landmark == 9 ~ y - 0.0035,
-          landmark == 3 ~ y - 0.0046,
-          landmark == 4 ~ y - 0.0038,
-          TRUE ~ y
-        )) 
-    
-    plot_mean_shape_site <- ggplot() +
+      summarise(x = mean(x), y = mean(y), .groups = "drop")
+
+    plot <- ggplot() +
       geom_segment(
-        data = outline_mean_tbl_site,
+        data = results$outline_mean_tbl,
         aes(
           x = x_from,
           y = y_from,
           xend = x_to,
           yend = y_to,
-          color = site,
-          group = interaction(site)
+          color = .color_value,
+          group = .group
         ),
         linewidth = linewidth,
         alpha = linealpha
       ) +
       geom_point(
-        data = mean_shape_tbl_site,
-        aes(
-          x = x,
-          y = y,
-          color = site
-        ),
+        data = results$mean_shape_tbl,
+        aes(x = x, y = y, color = .color_value),
         size = 2,
         alpha = 0.5
       ) +
       geom_text(
         data = label_tbl,
-        aes(
-          x = x,
-          y = y,
-          label = landmark
-        ),
-        vjust = -1.2,
-        size = 3
-      ) +
-      coord_equal() +
-      labs(
-        x = "X (Procrustes)",
-        y = "Y (Procrustes)",
-  #      title = "Overlay of mean shapes by site",
-        color = "Site"
-      ) +
-      scale_color_manual(values = site_colors, labels = site_labels)+
-      theme_minimal() +
-      theme(
-        plot.title = element_blank(),
-        legend.position = "bottom",
-        legend.text = element_text(size = 15),
-        legend.title = element_text(size = 15),
-        axis.title = element_text(size = 12)
-      )
-    
-    list(
-      mean_shape_tbl = mean_shape_tbl_site,
-      outline_mean_tbl = outline_mean_tbl_site,
-      plot = plot_mean_shape_site
-    )
-  }
-
-
-gm_step6_mean_shape_by_group_sex_unfaceted <-
-  function(
-    coords_tbl,
-    outline_edges = gm_outline_edges_external(),
-    linewidth = 1.5,
-    linealpha = 0.5
-  )
-  {
-    coords_tbl_rot <- coords_tbl %>%
-      mutate(
-        x_rot = -y,
-        y_rot =  x
-      ) %>%
-      filter (sex != "unknown")
-    
-    mean_shape_tbl_site <-
-      coords_tbl_rot %>%
-      group_by(sex, landmark) %>%
-      summarise(
-        x = mean(x_rot, na.rm = TRUE),
-        y = mean(y_rot, na.rm = TRUE),
-        .groups = "drop"
-      )
-    
-    outline_mean_tbl_site <-
-      outline_edges %>%
-      tidyr::expand_grid(
-        sex = unique(coords_tbl_rot$sex)
-      ) %>%
-      left_join(
-        mean_shape_tbl_site,
-        by = c(
-          "sex",
-          "from" = "landmark"
-        )
-      ) %>%
-      rename(
-        x_from = x,
-        y_from = y
-      ) %>%
-      left_join(
-        mean_shape_tbl_site,
-        by = c(
-          "sex",
-          "to" = "landmark"
-        )
-      ) %>%
-      rename(
-        x_to = x,
-        y_to = y
-      )
-    
-    label_tbl <- mean_shape_tbl_site %>%
-      group_by(landmark) %>%
-      summarise(x = mean(x), y = mean(y)) %>%
-      mutate(
-        x = case_when(
-          landmark == 9 ~ x - 0.002,
-          landmark == 24 ~ x + 0.01,
-          landmark == 26 ~ x + 0.01,
-          TRUE ~ x
-        ),
-        y = case_when(
-          landmark == 9 ~ y - 0.005,
-          landmark == 3 ~ y - 0.005,
-          landmark == 4 ~ y - 0.0038,
-          TRUE ~ y
-        )) 
-    
-    
-    plot_mean_shape_sex <- ggplot() +
-      geom_segment(
-        data = outline_mean_tbl_site,
-        aes(
-          x = x_from,
-          y = y_from,
-          xend = x_to,
-          yend = y_to,
-          color = sex,
-          group = interaction(sex)
-        ),
-        linewidth = linewidth,
-        alpha = linealpha
-      ) +
-      geom_point(
-        data = mean_shape_tbl_site,
-        aes(
-          x = x,
-          y = y,
-          color = sex
-        ),
-        size = 2,
-        alpha = 0.5
-      ) +
-      geom_text(
-        data = label_tbl,
-        aes(
-          x = x,
-          y = y,
-          label = landmark
-        ),
+        aes(x = x, y = y, label = landmark),
         vjust = -1,
         size = 3
       ) +
@@ -665,18 +519,27 @@ gm_step6_mean_shape_by_group_sex_unfaceted <-
       labs(
         x = "X (Procrustes)",
         y = "Y (Procrustes)",
-        title = "Overlay of mean shapes by sex",
-        color = "Sex"
+        title = paste("Overlay of mean shapes by", group_label),
+        color = group_label
       ) +
-      theme_minimal()+
+      scale_color_manual(
+        values = results$group_colors,
+        labels = results$group_labels,
+        name = results$group_color_title
+      ) +
+      theme_minimal() +
       theme(
-        plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 20, unit = "pt"))
+        plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 20, unit = "pt")),
+        legend.position = "bottom",
+        legend.text = element_text(size = 15),
+        legend.title = element_text(size = 15),
+        axis.title = element_text(size = 12)
       )
-    
+
     list(
-      mean_shape_tbl = mean_shape_tbl_site,
-      outline_mean_tbl = outline_mean_tbl_site,
-      plot = plot_mean_shape_sex
+      mean_shape_tbl = results$mean_shape_tbl,
+      outline_mean_tbl = results$outline_mean_tbl,
+      plot = plot
     )
   }
 
@@ -684,7 +547,7 @@ gm_step6_mean_shape_by_group_sex_unfaceted <-
 gm_step6_mean_shape_pairwise_comparison <-
   function(
     coords_tbl,
-    outline_edges = gm_outline_edges_external(),
+    outline_edges = gm_outline_edges(),
     linewidth = 1,
     linealpha = 0.5
   ){
@@ -821,10 +684,10 @@ return(plots)
   }
 # Step 7: PCA with gm.prcomp + tidyverse
 
-gm_step7_pca_external <-
+gm_step7_pca <-
   function(
     coords_array,
-    parse_specimen_fn = gm_parse_specimen_external,
+    parse_specimen_fn = gm_parse_specimen,
     ellipse_level = 0.68,
     title = "PCA of fish shape (PC1 vs PC2)",
     show_labels = FALSE
@@ -911,7 +774,8 @@ gm_step7_pca_external <-
         type = "norm",
         level = ellipse_level,
         linewidth = 0.7
-      )
+      ) +
+      scale_color_manual(values = site_colors, labels = site_labels)
     
     plot_pca <- gm_add_specimen_labels(plot_pca, show_labels)
     plot_pca_34 <- gm_add_specimen_labels(plot_pca_34, show_labels)
@@ -924,10 +788,10 @@ gm_step7_pca_external <-
     )
   }
 
-gm_step7_pca_external_sex <-
+gm_step7_pca_sex <-
   function(
     coords_array,
-    parse_specimen_fn = gm_parse_specimen_external,
+    parse_specimen_fn = gm_parse_specimen,
     ellipse_level = 0.68,
     title = "PCA of fish shape (PC1 vs PC2)",
     show_labels = FALSE
@@ -943,6 +807,7 @@ gm_step7_pca_external_sex <-
       parse_specimen_fn() %>%
       filter(sex != "unknown") %>% #removes all specimens with unknown sex
       rename_with(~ str_replace(.x, "^Comp", "PC"))
+    sex_settings <- gm_category_settings("sex", scores_tbl$sex)
     
     plot_pca <-
       scores_tbl %>%
@@ -975,6 +840,10 @@ gm_step7_pca_external_sex <-
         color = "Sex"
       )+
       theme_minimal()  +
+      scale_color_manual(
+        values = sex_settings$colors,
+        labels = sex_settings$labels
+      ) +
       theme(
         plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 20, unit = "pt")),
         strip.text = element_text(margin = margin(b = 10, unit = "pt"), size = 15)
@@ -1008,7 +877,8 @@ gm_step7_pca_external_sex <-
         type = "norm",
         level = ellipse_level,
         linewidth = 0.7
-      )
+      ) +
+      scale_color_manual(values = site_colors, labels = site_labels)
     
     plot_pca <- gm_add_specimen_labels(plot_pca, show_labels)
     plot_pca_34 <- gm_add_specimen_labels(plot_pca_34, show_labels)
@@ -1021,7 +891,7 @@ gm_step7_pca_external_sex <-
     )
   }
 
-gm_step7_pca_external_sex_site <-
+gm_step7_pca_sex_site <-
   function(
     coords_array,
     parse_specimen_fn = gm_parse_specimen,
@@ -1041,6 +911,8 @@ gm_step7_pca_external_sex_site <-
       rename_with(~ str_replace(.x, "^Comp", "PC")) %>%
       mutate(sex_site = interaction(sex, site, drop = TRUE))%>%
       filter(sex != "unknown")
+    sex_settings <- gm_category_settings("sex", scores_tbl$sex)
+    sex_shapes <- gm_shape_scale_values(scores_tbl$sex)
     
     plot_pca <-
       scores_tbl %>%
@@ -1076,6 +948,7 @@ gm_step7_pca_external_sex_site <-
       facet_wrap(~site) +
       theme_minimal()  +
       scale_color_manual(values = site_colors, labels = site_labels) +
+      scale_shape_manual(values = sex_shapes, labels = sex_settings$labels) +
       theme(
         plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 20, unit = "pt")),
         strip.text = element_text(margin = margin(b = 10, unit = "pt"), size = 15)
@@ -1100,7 +973,9 @@ gm_step7_pca_external_sex_site <-
         y = "PC4",
         title = "PCA of vertebra shape (PC3 vs PC4)"
       ) +
-      theme_minimal()
+      theme_minimal() +
+      scale_color_manual(values = site_colors, labels = site_labels) +
+      scale_shape_manual(values = sex_shapes, labels = sex_settings$labels)
     
     plot_pca <- gm_add_specimen_labels(plot_pca, show_labels)
     plot_pca_34 <- gm_add_specimen_labels(plot_pca_34, show_labels)
@@ -1113,10 +988,10 @@ gm_step7_pca_external_sex_site <-
     )
   }
 
-gm_step7_pca_external_head <-
+gm_step7_pca_head <-
   function(
     coords_array,
-    parse_specimen_fn = gm_parse_specimen_external,
+    parse_specimen_fn = gm_parse_specimen,
     ellipse_level = 0.68,
     title = "PCA of fish shape (PC1 vs PC2)",
     show_labels = FALSE
@@ -1204,10 +1079,10 @@ gm_step7_pca_external_head <-
     )
   }
 
-gm_step7_pca_external_body <-
+gm_step7_pca_body <-
   function(
     coords_array,
-    parse_specimen_fn = gm_parse_specimen_external,
+    parse_specimen_fn = gm_parse_specimen,
     ellipse_level = 0.68,
     title = "PCA of fish shape (PC1 vs PC2)",
     show_labels = FALSE
@@ -1293,10 +1168,10 @@ gm_step7_pca_external_body <-
     )
   }
 
-gm_step7_pca_external_mouth <-
+gm_step7_pca_mouth <-
   function(
     coords_array,
-    parse_specimen_fn = gm_parse_specimen_external,
+    parse_specimen_fn = gm_parse_specimen,
     ellipse_level = 0.68,
     title = "PCA of fish shape (PC1 vs PC2)",
     show_labels = FALSE
@@ -1390,12 +1265,12 @@ gm_step7_pca_external_mouth <-
     )
   }
 
-gm_step7_pca_external_pop <-
+gm_step7_pca_pop <-
   function(
     coords_array,
-    parse_specimen_fn = gm_parse_specimen_external,
+    parse_specimen_fn = gm_parse_specimen,
     ellipse_level = 0.68,
-    title = "PCA of Population Effects on External Morphology (PC1 vs PC2)",
+    title = "PCA of Population Effects on Morphology (PC1 vs PC2)",
     show_labels = FALSE
   )
   {
@@ -1488,12 +1363,12 @@ gm_step7_pca_external_pop <-
     )
   }
 
-gm_step7_pca_external_pop_sex <-
+gm_step7_pca_pop_sex <-
   function(
     coords_array,
-    parse_specimen_fn = gm_parse_specimen_external,
+    parse_specimen_fn = gm_parse_specimen,
     ellipse_level = 0.68,
-    title = "PCA of Population and Sex Effects on External Morphology (PC1 vs PC2)",
+    title = "PCA of Population and Sex Effects on Morphology (PC1 vs PC2)",
     show_labels = FALSE
   )
   {
@@ -1640,18 +1515,19 @@ gm_step7_pca_external_pop_sex <-
     )
   }
 
-gm_step7_pca_external_category <-
+gm_step7_pca_species <-
   function(
     coords_array,
     spec_meta,
-    group_vars = "category",
+    group_vars = "species",
     ellipse_level = 0.68,
-    title = "PCA by category (PC1 vs PC2)",
+    title = "PCA by species (PC1 vs PC2)",
     show_labels = FALSE
   )
   {
     pca <- gm.prcomp(coords_array)
     specimen_order <- rownames(pca$x)
+    aesthetics <- gm_ordination_aesthetics(group_vars)
 
     if (!all(c("specimen", group_vars) %in% names(spec_meta))) {
       stop("spec_meta must contain specimen and all requested grouping variables")
@@ -1681,6 +1557,17 @@ gm_step7_pca_external_category <-
       interaction,
       c(as.list(scores_tbl[group_vars]), list(drop = TRUE, sep = ":"))
     )
+    color_settings <- gm_category_settings(
+      aesthetics$color_var,
+      scores_tbl[[aesthetics$color_var]]
+    )
+    if (!is.null(aesthetics$shape_var)) {
+      shape_settings <- gm_category_settings(
+        aesthetics$shape_var,
+        scores_tbl[[aesthetics$shape_var]]
+      )
+      shape_values <- gm_shape_scale_values(scores_tbl[[aesthetics$shape_var]])
+    }
 
     make_pc_plot <- function(x_component, y_component, plot_title = NULL) {
       x_var <- paste0("PC", x_component)
@@ -1691,14 +1578,24 @@ gm_step7_pca_external_category <-
 
       plot <- scores_tbl %>%
         ggplot() +
-        aes(x = .data[[x_var]], y = .data[[y_var]], color = group) +
+        aes(
+          x = .data[[x_var]],
+          y = .data[[y_var]],
+          color = .data[[aesthetics$color_var]]
+        ) +
         stat_ellipse(
           aes(group = group),
           type = "norm",
           level = ellipse_level,
           linewidth = 0.7
         ) +
-        geom_point(size = 2, alpha = 0.8) +
+        geom_point(
+          if (!is.null(aesthetics$shape_var)) {
+            aes(shape = .data[[aesthetics$shape_var]])
+          },
+          size = 2,
+          alpha = 0.8
+        ) +
         coord_equal() +
         labs(
           x = paste0(
@@ -1711,10 +1608,25 @@ gm_step7_pca_external_category <-
             scales::percent((pca$sdev^2 / sum(pca$sdev^2))[y_component], accuracy = 0.1),
             ")"
           ),
-          color = paste(group_vars, collapse = " × "),
+          color = stringr::str_to_title(aesthetics$color_var),
+          shape = if (!is.null(aesthetics$shape_var)) {
+            stringr::str_to_title(aesthetics$shape_var)
+          },
           title = plot_title
         ) +
+        scale_color_manual(
+          values = color_settings$colors,
+          labels = color_settings$labels
+        ) +
         theme_minimal()
+
+      if (!is.null(aesthetics$shape_var)) {
+        plot <- plot +
+          scale_shape_manual(
+            values = shape_values,
+            labels = shape_settings$labels
+          )
+      }
 
       gm_add_specimen_labels(plot, show_labels)
     }
@@ -1728,7 +1640,7 @@ gm_step7_pca_external_category <-
     )
   }
 
-gm_make_shape_tbl_external <-
+gm_make_shape_tbl <-
   function(shape_mat)
   {
     as.data.frame(shape_mat) %>%
@@ -1767,7 +1679,7 @@ gm_make_outline_tbl <-
   }
 
 
-gm_shape_plot_external <-
+gm_shape_plot <-
   function(
     shape_mat,
     title = "",
@@ -1776,7 +1688,7 @@ gm_shape_plot_external <-
     outline_mean_tbl
   )
   {
-    shape_tbl <- gm_make_shape_tbl_external(shape_mat)
+    shape_tbl <- gm_make_shape_tbl(shape_mat)
     outline_tbl <- gm_make_outline_tbl(shape_tbl, outline_edges)
     
     ggplot() +
@@ -1818,7 +1730,7 @@ gm_shape_plot_external <-
 
 # Step 8: Make shapes at ends of PC axes
 
-gm_step8_pc_end_shapes_external <-
+gm_step8_pc_end_shapes <-
   function(
     pca,
     outline_edges,
@@ -1827,28 +1739,28 @@ gm_step8_pc_end_shapes_external <-
   )
   {
     list(
-      shape_pc1_min = gm_shape_plot_external(
+      shape_pc1_min = gm_shape_plot(
         pca$shapes$shapes.comp1$min,
         "PC1 low",
         outline_edges,
         mean_shape_tbl,
         outline_mean_tbl
       ),
-      shape_pc1_max = gm_shape_plot_external(
+      shape_pc1_max = gm_shape_plot(
         pca$shapes$shapes.comp1$max,
         "PC1 high",
         outline_edges,
         mean_shape_tbl,
         outline_mean_tbl
       ),
-      shape_pc2_min = gm_shape_plot_external(
+      shape_pc2_min = gm_shape_plot(
         pca$shapes$shapes.comp2$min,
         "PC2 low",
         outline_edges,
         mean_shape_tbl,
         outline_mean_tbl
       ),
-      shape_pc2_max = gm_shape_plot_external(
+      shape_pc2_max = gm_shape_plot(
         pca$shapes$shapes.comp2$max,
         "PC2 high",
         outline_edges,
@@ -1859,7 +1771,7 @@ gm_step8_pc_end_shapes_external <-
   }
 
 # Step 9: Corner shapes in PC1–PC2 space
-gm_step9_corner_shapes_external <-
+gm_step9_corner_shapes <-
   function(
     pca,
     consensus_mat,
@@ -1879,28 +1791,28 @@ gm_step9_corner_shapes_external <-
     shape_pc1max_pc2max <- consensus_mat + d1_max + d2_max
     
     list(
-      shape_corner_ll = gm_shape_plot_external(
+      shape_corner_ll = gm_shape_plot(
         shape_pc1min_pc2min,
         "PC1 low, PC2 low",
         outline_edges,
         mean_shape_tbl,
         outline_mean_tbl
       ),
-      shape_corner_lu = gm_shape_plot_external(
+      shape_corner_lu = gm_shape_plot(
         shape_pc1min_pc2max,
         "PC1 low, PC2 high",
         outline_edges,
         mean_shape_tbl,
         outline_mean_tbl
       ),
-      shape_corner_rl = gm_shape_plot_external(
+      shape_corner_rl = gm_shape_plot(
         shape_pc1max_pc2min,
         "PC1 high, PC2 low",
         outline_edges,
         mean_shape_tbl,
         outline_mean_tbl
       ),
-      shape_corner_ru = gm_shape_plot_external(
+      shape_corner_ru = gm_shape_plot(
         shape_pc1max_pc2max,
         "PC1 high, PC2 high",
         outline_edges,
@@ -2018,7 +1930,7 @@ gm_step10_arrange_pca_shapes <-
 
 # Step 11.1: Build a geomorph data frame
 
-gm_step11_1_geomorph_df_external <-
+gm_step11_1_geomorph_df <-
   function(
     coords_array,
     Csize,
@@ -2032,7 +1944,7 @@ gm_step11_1_geomorph_df_external <-
     
     spec_meta_df <-
       coords_tbl %>%
-      dplyr::select(specimen, site, sex, category) %>%
+      dplyr::select(specimen, site, sex, species) %>%
       distinct()
 
     if (anyDuplicated(spec_meta_df$specimen)) {
@@ -2059,7 +1971,7 @@ gm_step11_1_geomorph_df_external <-
         Csize   = Csize,
         site = as.factor(spec_meta_df$site),
         sex     = as.factor(spec_meta_df$sex),
-        category = as.factor(spec_meta_df$category)
+        species = as.factor(spec_meta_df$species)
       )
     
     list(
@@ -2164,7 +2076,7 @@ gm_step11_3_test_allometry <-
   }
 
 # Step 11.4: Does allometry differ by era or site?
-gm_step11_4_test_allometry_by_group_external <- 
+gm_step11_4_test_allometry_by_group <-
   function(
     gdf,
     iter = 9999
@@ -2184,19 +2096,39 @@ gm_step11_4_test_allometry_by_group_external <-
         iter  = iter,
         SS.type = 'III'
       )
-
-    fit_allom_full <-
+    
+    fit_allom_species <-
       procD.lm(
-        coords ~ log(Csize) * sex * site,
+        coords ~ log(Csize) * species,
         data  = gdf,
         iter  = iter,
         SS.type = 'III'
       )
     
+    fit_allom_sex_species <-
+      procD.lm(
+        coords ~ log(Csize) * sex * species,
+        data  = gdf,
+        iter  = iter,
+        SS.type = 'III'
+      )
+
+    fit_allom_full <-
+      procD.lm(
+        coords ~ log(Csize) * sex * site * species,
+        data  = gdf,
+        iter  = iter,
+        SS.type = 'III'
+      )
+    
+    
+    
     list(
       fit_allom_sex = fit_allom_sex,
       fit_allom_site = fit_allom_site,
-      fit_allom_full = fit_allom_full
+      fit_allom_full = fit_allom_full,
+      fit_allom_species = fit_allom_species,
+      fit_allom_sex_species = fit_allom_sex_species
     )
   }
 
@@ -2269,7 +2201,9 @@ gm_step11_6_allometry_plot <-
     allom_df <- tibble(
       logCsize    = log(gdf$Csize),
       RegScore    = as.numeric(plot_obj$RegScore),
-      site     = gdf$site
+      site     = gdf$site,
+      sex     = gdf$sex,
+      species     = gdf$species
     )
     
     allom_plot <-
@@ -2312,7 +2246,7 @@ gm_step11_6_allometry_plot <-
       labs(
         x = "log(Centroid Size)",
         y = "Shape regression score",
-        color = "Site",
+        color = "Species",
         title = title
       ) +
       theme_minimal()+
@@ -2326,87 +2260,130 @@ gm_step11_6_allometry_plot <-
         legend.title = element_text(size = 13)
       ) +
       facet_wrap(~site)
+    
+    allom_plot_species <-
+      ggplot(
+        allom_df,
+        aes(
+          x = logCsize,
+          y = RegScore
+        )
+      ) +
+      geom_point(aes(color = species, x = logCsize, y = RegScore), alpha = 0.75, size = 2, inherit.aes = FALSE) +
+      geom_smooth(aes(color = species, x = logCsize, y = RegScore), method = "lm", se = FALSE, inherit.aes = FALSE) +
+      labs(
+        x = "log(Centroid Size)",
+        y = "Shape regression score",
+        color = "Site",
+        title = title
+      ) +
+      theme_minimal()+
+      scale_color_manual(values = species_colors, labels = species_labels) +
+      theme(
+        plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 20, unit = "pt")),
+        strip.text = element_blank(),
+        legend.position = "bottom",
+        axis.title = element_text(size = 20),
+        legend.text = element_text(size = 13),
+        legend.title = element_text(size = 13)
+      ) +
+      facet_wrap(~species)
+    
+    allom_plot_sex <-
+      ggplot(
+        allom_df,
+        aes(
+          x = logCsize,
+          y = RegScore
+        )
+      ) +
+      geom_point(aes(color = sex, x = logCsize, y = RegScore), alpha = 0.75, size = 2, inherit.aes = FALSE) +
+      geom_smooth(aes(color = sex, x = logCsize, y = RegScore), method = "lm", se = FALSE, inherit.aes = FALSE) +
+      labs(
+        x = "log(Centroid Size)",
+        y = "Shape regression score",
+        color = "Site",
+        title = title
+      ) +
+      theme_minimal()+
+      scale_color_manual(values = sex_colors, labels = sex_labels) +
+      theme(
+        plot.title = element_text(face = "bold", hjust = 0.5, margin = margin(b = 20, unit = "pt")),
+        strip.text = element_blank(),
+        legend.position = "bottom",
+        axis.title = element_text(size = 20),
+        legend.text = element_text(size = 13),
+        legend.title = element_text(size = 13)
+      ) +
+      facet_wrap(~sex)
+    
 
     list(
       reg_scores = plot_obj$RegScore,
       allom_df = allom_df,
       plot = allom_plot,
-      plot_site = allom_plot_site
+      plot_site = allom_plot_site,
+      plot_species = allom_plot_species,
+      plot_sex = allom_plot_sex
     )
   }
 
 # Step 11.7: size-corrected shape dataset
-gm_step11_7_size_corrected_shapes <- 
-  function(
-    fit_allom,
+gm_step11_7_size_corrected_shapes <- function(
     coords_array,
-    reference_logCsize = NULL
-  ) {
-    res_mat <- residuals(fit_allom)
-    
-    p <- dim(coords_array)[1]
-    k <- dim(coords_array)[2]
-    
-    #obtain reference log(CSize)
-    if (is.null(reference_logCsize)) {
-      if (!is.null(fit_allom$data$Csize)) {
-        reference_logCsize <-
-          fit_allom$data$Csize %>%
-          log() %>%
-          mean(na.rm = TRUE)
-      } else if (
-        is.matrix(fit_allom$X) &&
-          "log(Csize)" %in% colnames(fit_allom$X)
-      ) {
-        reference_logCsize <-
-          fit_allom$X[, "log(Csize)"] %>%
-          mean(na.rm = TRUE)
-      } else {
-        reference_logCsize <- NA_real_
-      }
-    }
-    
-    coef_mat <- fit_allom$coefficients
-    
-    ref_shape_vec <-
-      if (
-        is.matrix(coef_mat) &&
-          is.finite(reference_logCsize) &&
-          "(Intercept)" %in% rownames(coef_mat) &&
-          "log(Csize)" %in% rownames(coef_mat)
-      ) {
-        coef_mat["(Intercept)", ] +
-          coef_mat["log(Csize)", ] * reference_logCsize
-      } else {
-        if (is.null(fit_allom$fitted)) {
-          stop("fit_allom$fitted is missing; cannot build size-adjusted shapes")
-        }
-        
-        colMeans(fit_allom$fitted)
-      }
-    
-    size_adjusted_mat <-
-      res_mat +
-      matrix(
-        ref_shape_vec,
-        nrow = nrow(res_mat),
-        ncol = ncol(res_mat),
-        byrow = TRUE
-      )
-    
-    size_adjusted_shapes <- arrayspecs(size_adjusted_mat, p = p, k = k)
-    dimnames(size_adjusted_shapes) <- dimnames(coords_array)
-    
-    attr(
-      size_adjusted_shapes,
-      "reference_logCsize"
-    ) <- reference_logCsize
-    
-    size_adjusted_shapes
+    gdf,
+    group_terms = c("species", "sex", "site"),
+    alpha       = 0.05,
+    iter        = 10000,
+    mode        = c("auto", "correct", "none"),
+    seed        = NULL
+) {
+  mode <- match.arg(mode)
+  p <- dim(coords_array)[1]
+  k <- dim(coords_array)[2]
+  
+  stopifnot(nrow(gdf$coords) == dim(coords_array)[3] ||
+              length(gdf$Csize) == dim(coords_array)[3])
+  
+  # 1. Test within-group allometry (size entered last, sequential SS)
+  if (!is.null(seed)) set.seed(seed)
+  f_a <- stats::reformulate(c(group_terms, "log(Csize)"), response = "coords")
+  fit_a <- procD.lm(f_a, data = gdf, iter = iter, SS.type = "I")
+  allom_p <- anova(fit_a)$table["log(Csize)", "Pr(>F)"]
+  
+  # 2. Decide
+  do_correct <- switch(
+    mode,
+    auto    = !is.na(allom_p) && allom_p < alpha,
+    correct = TRUE,
+    none    = FALSE
+  )
+  
+  # 3. Correct only the size term, or leave data intact
+  if (do_correct) {
+    b       <- fit_a$coefficients["log(Csize)", ]
+    ls      <- log(gdf$Csize)
+    ref     <- mean(ls, na.rm = TRUE)
+    adj_mat <- geomorph::two.d.array(coords_array) - outer(ls - ref, b)
+    out     <- geomorph::arrayspecs(adj_mat, p = p, k = k)
+    dimnames(out) <- dimnames(coords_array)
+    attr(out, "reference_logCsize") <- ref
+  } else {
+    out <- coords_array
   }
+  
+  attr(out, "size_corrected") <- do_correct
+  attr(out, "allometry_p")    <- allom_p
+  attr(out, "allometry_test") <- fit_a
+  message(sprintf("Allometry P = %.4f (alpha = %.2f, mode = %s): %s",
+                  allom_p, alpha, mode,
+                  if (do_correct) "size correction applied"
+                  else "shapes left uncorrected"))
+  out
+}
 
-# Step 11.6: Test era and site on size-corrected shapes
-gm_step11_8_test_residual_shapes_external <- 
+# Step 11.8: Test site, sex, and species on size-corrected shapes
+gm_step11_8_test_residual_shapes <-
   function(
     shape_resid,
     spec_meta,
@@ -2428,7 +2405,7 @@ gm_step11_8_test_residual_shapes_external <-
       coords  = shape_resid,
       site = spec_meta$site,
       sex     = spec_meta$sex,
-      category = spec_meta$category
+      species = spec_meta$species
     )
     
     # Single-factor models
@@ -2446,8 +2423,8 @@ gm_step11_8_test_residual_shapes_external <-
       SS.type = "III"
     )
     
-    fit_resid_category <- procD.lm(
-      coords ~ category,
+    fit_resid_species <- procD.lm(
+      coords ~ species,
       data = gdf_resid,
       iter = iter,
       SS.type = "III"
@@ -2462,23 +2439,23 @@ gm_step11_8_test_residual_shapes_external <-
       SS.type = "III"
     )
     
-    fit_resid_site_category <- procD.lm(
-      coords ~ site * category,
+    fit_resid_site_species <- procD.lm(
+      coords ~ site * species,
       data = gdf_resid,
       iter = iter,
       SS.type = "III"
     )
     
-    fit_resid_sex_category <- procD.lm(
-      coords ~ sex * category,
+    fit_resid_sex_species <- procD.lm(
+      coords ~ sex * species,
       data = gdf_resid,
       iter = iter,
       SS.type = "III"
     )
     
     # Three-factor additive model
-    fit_resid_site_sex_category_add <- procD.lm(
-      coords ~ site + sex + category,
+    fit_resid_site_sex_species_add <- procD.lm(
+      coords ~ site + sex + species,
       data = gdf_resid,
       iter = iter,
       SS.type = "III"
@@ -2486,7 +2463,7 @@ gm_step11_8_test_residual_shapes_external <-
     
     # Full factorial model
     fit_resid_full <- procD.lm(
-      coords ~ site * sex * category,
+      coords ~ site * sex * species,
       data = gdf_resid,
       iter = iter,
       SS.type = "III"
@@ -2497,126 +2474,65 @@ gm_step11_8_test_residual_shapes_external <-
       gdf_resid = gdf_resid,
       fit_resid_sex = fit_resid_sex,
       fit_resid_site = fit_resid_site,
-      fit_resid_category = fit_resid_category,
+      fit_resid_species = fit_resid_species,
       fit_resid_site_sex = fit_resid_site_sex,
-      fit_resid_site_category = fit_resid_site_category,
-      fit_resid_sex_category = fit_resid_sex_category,
-      fit_resid_site_sex_category_add = fit_resid_site_sex_category_add,
+      fit_resid_site_species = fit_resid_site_species,
+      fit_resid_sex_species = fit_resid_sex_species,
+      fit_resid_site_sex_species_add = fit_resid_site_sex_species_add,
       fit_resid_full = fit_resid_full
     )
   }
 
-
-gm_step11_9_pairwise_analysis_site_sex <-
-  function(
-    fit_resid_site_sex,
-    spec_meta
-  ){
-    gdf_resid <- geomorph.data.frame(
-      site = spec_meta$site,
-      sex     = spec_meta$sex
-    )
-
-    groups <- interaction(gdf_resid$site, gdf_resid$sex)
-    
-    pairwise <- pairwise(fit_resid_site_sex, groups = groups)
-
-    list(
-      pairwise_test = pairwise
-    )
+gm_step11_9_pairwise_analysis <- function(
+    fit,
+    spec_meta,
+    group_vars,
+    fit_null     = NULL,
+    drop_na      = FALSE,
+    specimen_col = NULL,   # e.g. "specimen"
+    specimen_order = NULL  # e.g. specimen_order (order used when fitting)
+) {
+  stopifnot(all(group_vars %in% names(spec_meta)))
+  
+  meta <- spec_meta
+  
+  # Optional: drop specimens with missing group info (e.g. pop_assignment)
+  if (drop_na) {
+    meta <- meta[stats::complete.cases(meta[, group_vars, drop = FALSE]), , drop = FALSE]
   }
-
-gm_step11_9_pairwise_analysis_site <-
-  function(
-    fit_resid_site_sex,
-    fit_resid_sex,
-    spec_meta
-  ){
-    gdf_resid <- geomorph.data.frame(
-      site = spec_meta$site
-    )
-    
-    pairwise <- pairwise(fit_resid_site_sex,
-                         fit.null = fit_resid_sex,
-                         groups = gdf_resid$site)
-    
-    list(
-      pairwise_test = pairwise
-    )
+  
+  # Optional: put specimens in the same order as the fitted model
+  if (!is.null(specimen_col) && !is.null(specimen_order)) {
+    meta <- meta[order(match(as.character(meta[[specimen_col]]), specimen_order)), , drop = FALSE]
+    stopifnot(identical(as.character(meta[[specimen_col]]),
+                        specimen_order[specimen_order %in% meta[[specimen_col]]]))
   }
-
-gm_step11_9_pairwise_analysis_sex <-
-  function(
-    fit_resid_site_sex,
-    fit_resid_site,
-    spec_meta
-  ){
-    gdf_resid <- geomorph.data.frame(
-      site = spec_meta$site,
-      sex = spec_meta$sex
-    )
-    
-    pairwise <- pairwise(fit_resid_site_sex,
-                         fit.null = fit_resid_site,
-                         groups = gdf_resid$sex)
-    
-    list(
-      pairwise_test = pairwise
-    )
+  
+  # Build grouping vector: one variable -> that column; several -> interaction
+  groups <- if (length(group_vars) == 1) {
+    factor(meta[[group_vars]])
+  } else {
+    interaction(meta[group_vars], drop = TRUE)
   }
-
-gm_step11_9_pairwise_analysis_pop <-
-  function(
-    fit_resid_population,
-    spec_meta
-  ){
-    spec_meta_pop_assignment <- spec_meta %>%
-      dplyr::filter(!is.na(pop_assignment)) %>%
-      mutate(specimen = factor(specimen, levels = specimen_order)) %>%
-      arrange(specimen)
-    
-    
-    gdf_resid_pop_assignment <- geomorph.data.frame(
-      pop_assignment = spec_meta_pop_assignment$pop_assignment
-    )
-    
-    stopifnot(all(as.character(spec_meta$specimen) == specimen_order))
-    # browser()
-    pairwise <- pairwise(fit_resid_population,
-                         groups = gdf_resid_pop_assignment$pop_assignment)
-    
-    list(
-      pairwise_test = pairwise
-    )
+  
+  # Guard against misalignment between metadata and the fitted model
+  n_fit <- nrow(fit$LM$Y)
+  if (length(groups) != n_fit) {
+    stop(sprintf("Group vector has %d specimens but the model has %d. Check NA filtering and specimen order.",
+                 length(groups), n_fit))
   }
-gm_step11_9_procrustes_per_site <- 
-  function()
-  {
-    sites <- unique(gdf$site)
-    site_models <- lapply(sites, function(s) {
-      idx <- gdf$site == s
-      
-      sub_gdf <- geomorph.data.frame(
-        coords = gdf$coords[, , idx],
-        sex    = gdf$sex[idx],
-        site = gdf$site[idx]
-      )
-      
-      fit <- procD.lm(coords ~ sex, data = sub_gdf, iter = 999,
-                      SS.type = 'III')
-      
-      tbl <- summary(fit)$table %>% as.data.frame()
-      tbl$site <- s
-      tbl <- tibble::rownames_to_column(tbl, "Term")
-      tbl
-    })
-
-site_dimorphism <- do.call(rbind, site_models)
-
-list(
-  site_sex_interaction = site_dimorphism
-)
+  
+  pw <- if (is.null(fit_null)) {
+    RRPP::pairwise(fit, groups = groups)
+  } else {
+    RRPP::pairwise(fit, fit.null = fit_null, groups = groups)
   }
+  
+  list(pairwise_test = pw, groups = groups, group_vars = group_vars)
+}
+
+
+
 
 gm_step12_cva_site <-
   function(
@@ -2812,7 +2728,7 @@ gm_step12_cva_pop <-
         y = paste0("CV2 (", scales::percent(cv_perc[2], 0.1), ")"),
         color = "Site",
         fill  = "Site",
-        title = "CVA of size-corrected external morphology"
+        title = "CVA of size-corrected morphology"
       ) +
       coord_equal() +
       theme_minimal()+
@@ -2957,13 +2873,13 @@ gm_step12_cva_pop_sex <-
     )
   }
 
-gm_step12_cva_category <-
+gm_step12_cva_species <-
   function(
     shape_resid,
     spec_meta,
-    group_vars = "category",
+    group_vars = "species",
     ellipse_level = 0.68,
-    title = "CVA by category",
+    title = "CVA by species",
     show_labels = FALSE
   )
   {
@@ -2992,6 +2908,7 @@ gm_step12_cva_category <-
       c(as.list(metadata[group_vars]), list(drop = TRUE, sep = ":"))
     ) %>%
       factor()
+    aesthetics <- gm_ordination_aesthetics(group_vars)
 
     if (nlevels(groups) < 2) {
       stop("CVA requires at least two complete grouping levels")
@@ -3011,11 +2928,27 @@ gm_step12_cva_category <-
       as_tibble() %>%
       bind_cols(metadata %>% dplyr::select(all_of(group_vars))) %>%
       mutate(group = groups)
+    color_settings <- gm_category_settings(
+      aesthetics$color_var,
+      scores_tbl[[aesthetics$color_var]]
+    )
+    if (!is.null(aesthetics$shape_var)) {
+      shape_settings <- gm_category_settings(
+        aesthetics$shape_var,
+        scores_tbl[[aesthetics$shape_var]]
+      )
+      shape_values <- gm_shape_scale_values(scores_tbl[[aesthetics$shape_var]])
+    }
 
     plot_cva <-
       scores_tbl %>%
       ggplot() +
-      aes(x = CV1, y = CV2, color = group, fill = group) +
+      aes(
+        x = CV1,
+        y = CV2,
+        color = .data[[aesthetics$color_var]],
+        fill = .data[[aesthetics$color_var]]
+      ) +
       stat_ellipse(
         aes(group = group),
         type = "norm",
@@ -3023,17 +2956,42 @@ gm_step12_cva_category <-
         linewidth = 0.7,
         alpha = 0.5
       ) +
-      geom_point(size = 2, alpha = 0.8) +
+      geom_point(
+        if (!is.null(aesthetics$shape_var)) {
+          aes(shape = .data[[aesthetics$shape_var]])
+        },
+        size = 2,
+        alpha = 0.8
+      ) +
       labs(
         x = paste0("CV1 (", scales::percent(cv_perc[1], 0.1), ")"),
         y = paste0("CV2 (", scales::percent(cv_perc[2], 0.1), ")"),
-        color = paste(group_vars, collapse = " × "),
-        fill = paste(group_vars, collapse = " × "),
+        color = stringr::str_to_title(aesthetics$color_var),
+        fill = stringr::str_to_title(aesthetics$color_var),
+        shape = if (!is.null(aesthetics$shape_var)) {
+          stringr::str_to_title(aesthetics$shape_var)
+        },
         title = title
       ) +
       coord_equal() +
+      scale_color_manual(
+        values = color_settings$colors,
+        labels = color_settings$labels
+      ) +
+      scale_fill_manual(
+        values = color_settings$colors,
+        labels = color_settings$labels
+      ) +
       theme_minimal() +
       theme(legend.position = "bottom")
+
+    if (!is.null(aesthetics$shape_var)) {
+      plot_cva <- plot_cva +
+        scale_shape_manual(
+          values = shape_values,
+          labels = shape_settings$labels
+        )
+    }
 
     plot_cva <- gm_add_specimen_labels(plot_cva, show_labels)
 

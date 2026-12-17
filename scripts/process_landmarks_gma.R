@@ -27,8 +27,8 @@ source("gm_functions.R")
 #### User defined variables ####
 
 site_colors <- c(
-  bais = "red",
-  bayawan = "blue"
+  bais = "yellow",
+  bayawan = "green"
 )
 
 site_labels <- c(
@@ -36,26 +36,49 @@ site_labels <- c(
   bayawan = "Bayawan"
 )
 
+species_labels <- c(
+  serrata = "Scylla serrata",
+  tranquebarica = "Scylla tranquebarica",
+  olivacea = "Scylla olivacea",
+  unknown = "Unknown"
+)
+
+species_colors <- c(
+  serrata = "orange",
+  tranquebarica = "forestgreen",
+  olivacea = "skyblue",
+  unknown = "violet"
+)
+
+sex_colors <- c(
+  male = "blue",
+  female = "red"
+)
+
+sex_labels <- c(
+  male = "Male",
+  female = "Female"
+)
 #input file paths
 
 fit_allom_cache <- "../data_processed/cache/fit_allom_cache.rds"
 
 fit_allom_group_cache <- "../data_processed/cache/fit_allom_group_cache.rds"
 
-residual_tests_cache <- "../data_processed/cache/residual_tests_cache.rds"
+residual_tests_cache <- "../data_processed/cache/residual_tests_species_cache.rds"
 
 
 #output file paths
 
 path_pca_resid_results <- "../data_processed/pca_resid_results.rds"
 
-path_spec_meta <- "../data_processed/specimen_metadata_external.rds"
+path_spec_meta <- "../data_processed/specimen_metadata.rds"
 
-path_coords_ext <- "../data_processed/coords_array_external.rds"
+path_coords <- "../data_processed/coords_array.rds"
 
-path_raw_coords_ext <- "../data_processed/raw_coords_array_external.rds"
+path_raw_coords <- "../data_processed/raw_coords_array.rds"
 
-path_gdf_ext <- "../data_processed/geomorph_data_frame_external.rds"
+path_gdf <- "../data_processed/geomorph_data_frame.rds"
 
 
 #### Get Data ####
@@ -64,7 +87,7 @@ path_gdf_ext <- "../data_processed/geomorph_data_frame_external.rds"
 tps_files <-
   list(
     list.files(
-      path = "../data/tps-files/",
+      path = "../data/tps-files/", # this is where the files are supposed to be
       full.names = TRUE
     )
   ) %>%
@@ -111,14 +134,14 @@ dim(Y)
 # outliers <- c(
 # 
 #               )
-# 
+
 # duplicates <- c(
 # 
 # )
 
 # Y <- Y[ , , !grepl(paste(c(outliers, duplicates), collapse = "|"), dimnames(Y)[[3]])] #remove outlier (Sde-C-0279-E)
  
- # dim(Y)
+ dim(Y)
 
 #### 2. Generalized Procrustes Analysis (GPA) ####
 Y.gpa <- 
@@ -160,7 +183,7 @@ outline_edges <- tibble(
 
 #### 4. Turn GPA coordinates into a tidy tibble ####
 
-coords_tbl <- gm_step4_tidy_coords_external(Y.gpa$coords)
+coords_tbl <- gm_step4_tidy_coords(Y.gpa$coords)
 
 coords_tbl
 
@@ -194,45 +217,72 @@ sex_count <- coords_tbl %>%
 
 sex_count
 
+species_count <- coords_tbl %>%
+  dplyr::select(site, species, specimen, sex) %>%
+  distinct() %>%
+  group_by(site, species, sex) %>%
+  summarize(
+    species_count = n(),
+    .groups = "drop"
+  )
+
+species_count
+
 #### 5. Mean shape + all specimens with ggplot ####
 
-mean_shape_results <- gm_step5_mean_shape_plot_external(coords_tbl, outline_edges)
+mean_shape_results <- gm_step5_mean_shape_plot(coords_tbl, outline_edges)
 mean_shape_tbl <- mean_shape_results$mean_shape_tbl
 outline_mean_tbl <- mean_shape_results$outline_mean_tbl
 mean_shape_plot <- mean_shape_results$plot
 mean_shape_plot
 
-#### 6. Mean shape by era x site with ggplot ####
+#### 6. Mean shapes by group with ggplot ####
 
-mean_shape_era_site_results <- gm_step6_mean_shape_by_group_external(coords_tbl, outline_edges)
-mean_shape_tbl_era_site <- mean_shape_era_site_results$mean_shape_tbl
-outline_mean_tbl_era_site <- mean_shape_era_site_results$outline_mean_tbl
-mean_shape_plot_era_site <- mean_shape_era_site_results$plot
-mean_shape_plot_era_site
+mean_shape_group_specs <- list(
+  site = "site",
+  sex = "sex",
+  species = "species",
+  sex_species = c("sex", "species")
+)
 
-mean_shape_era_site_results_unfaceted <- gm_step6_mean_shape_by_group_external_unfaceted(coords_tbl, outline_edges)
-mean_shape_tbl_era_site_unfaceted <- mean_shape_era_site_results_unfaceted$mean_shape_tbl
-outline_mean_tbl_era_site_unfaceted <- mean_shape_era_site_results_unfaceted$outline_mean_tbl
-mean_shape_plot_era_site_unfaceted <- mean_shape_era_site_results_unfaceted$plot
-mean_shape_plot_era_site_unfaceted
+mean_shape_results_by_group <- lapply(names(mean_shape_group_specs), function(group_name) {
+  gm_step6_mean_shape_by_group(
+    coords_tbl,
+    group = mean_shape_group_specs[[group_name]],
+    outline_edges = outline_edges,
+    facet_by = if (identical(group_name, "sex_species")) "species" else NULL,
+    color_by = if (identical(group_name, "sex_species")) "sex" else NULL
+  )
+})
+names(mean_shape_results_by_group) <- names(mean_shape_group_specs)
 
-mean_shape_sex_results <- gm_step6_mean_shape_by_group_sex(coords_tbl, outline_edges)
-mean_shape_tbl_sex <- mean_shape_sex_results$mean_shape_tbl
-outline_mean_tbl_sex <- mean_shape_sex_results$outline_mean_tbl
-mean_shape_plot_sex <- mean_shape_sex_results$plot
-mean_shape_plot_sex
+mean_shape_results_by_group_unfaceted <- lapply(names(mean_shape_group_specs), function(group_name) {
+  gm_step6_mean_shape_by_group_unfaceted(
+    coords_tbl,
+    group = mean_shape_group_specs[[group_name]],
+    outline_edges = outline_edges
+  )
+})
+names(mean_shape_results_by_group_unfaceted) <- names(mean_shape_group_specs)
+
+purrr::walk(names(mean_shape_results_by_group), function(group_name) {
+  print(mean_shape_results_by_group[[group_name]]$plot)
+  print(mean_shape_results_by_group_unfaceted[[group_name]]$plot)
+})
 
 #### 7. PCA with gm.prcomp + tidyverse ####
 
-pca_results <- gm_step7_pca_external(Y.gpa$coords, gm_parse_specimen_external)
+pca_results <- gm_step7_pca(Y.gpa$coords, gm_parse_specimen)
 pca <- pca_results$pca
 scores_tbl <- pca_results$scores_tbl
 plot_pca <- pca_results$plot_pca
 plot_pca_34 <- pca_results$plot_pca_34
 
+plot_pca
+
 #### 8. Make Shapes at Ends of PC Axes####
 
-shape_pc_plots <- gm_step8_pc_end_shapes_external(
+shape_pc_plots <- gm_step8_pc_end_shapes(
   pca = pca,
   outline_edges = outline_edges,
   mean_shape_tbl = mean_shape_tbl,
@@ -241,7 +291,7 @@ shape_pc_plots <- gm_step8_pc_end_shapes_external(
 
 #### 9. Corner shapes in PC1–PC2 space ####
 
-shape_corner_plots <- gm_step9_corner_shapes_external(
+shape_corner_plots <- gm_step9_corner_shapes(
   pca = pca,
   consensus_mat = Y.gpa$consensus,
   outline_edges = outline_edges,
@@ -259,7 +309,7 @@ pca_layouts <- gm_step10_arrange_pca_shapes(
 
 #### 11.1. Allometric effect on shape: Build a geomorph data frame  ####
 
-geomorph_inputs <- gm_step11_1_geomorph_df_external(
+geomorph_inputs <- gm_step11_1_geomorph_df(
   coords_array = Y.gpa$coords,
   Csize = Y.gpa$Csize,
   coords_tbl = coords_tbl
@@ -281,20 +331,21 @@ if(file.exists(fit_allom_cache)){
 summary(fit_allom)
 save_output(fit_allom, "fit_allom", "csv")
 
-#### 11.4. Does allometry differ by site and sex? ####
+#### 11.4. Does allometry differ by site, sex, and species? ####
 
 if(file.exists(fit_allom_group_cache)){
   fit_allom_group <- read_rds(fit_allom_group_cache)
 } else {
-  fit_allom_group <- gm_step11_4_test_allometry_by_group_external(gdf)
+  fit_allom_group <- gm_step11_4_test_allometry_by_group(gdf)
   write_rds(fit_allom_group, fit_allom_group_cache)
 }
 
 summary(fit_allom_group$fit_allom_full)
+summary(fit_allom_group$fit_allom_site)
+summary(fit_allom_group$fit_allom_sex)
+summary(fit_allom_group$fit_allom_species)
+summary(fit_allom_group$fit_allom_sex_species)
 save_output(fit_allom_group$fit_allom_full, "fit_allom_group", "csv")
-
-
-# Final model for size correction is built with significant interactions in mind.
 
 
 #### 11.6. Visualizing the allometric pattern ####
@@ -304,85 +355,87 @@ reg_scores <- allometry_outputs$reg_scores
 allom_df <- allometry_outputs$allom_df
 allometry_plot <- allometry_outputs$plot
 allometry_plot_site <- allometry_outputs$plot_site
+allometry_plot_species <- allometry_outputs$plot_species
+allometry_plot_sex <- allometry_outputs$plot_sex
+
+allometry_plot
+allometry_plot_site
+allometry_plot_species
+allometry_plot_sex
 
 save_output(allometry_plot, "allometry_plot", "png", width = 3500, height = 2600)
 save_output(allometry_plot_site, "allometry_plot_site", "png", width = 3500, height = 2600)
 
 #### 11.7 size-corrected shapes (at mean size) ####
 
-shape_size_adjusted <- gm_step11_7_size_corrected_shapes(fit_allom_group$fit_allom_full, Y.gpa$coords)
+shape_size_adjusted <- gm_step11_7_size_corrected_shapes(
+  coords_array = Y.gpa$coords,
+  gdf          = gdf,
+  mode = "auto"
+  )
 
-#### 11.8 Test era and site on size-corrected shapes ####
+# Tests for within-group allometry (log(Csize) entered last after species, sex and site) and,
+#if significant (or forced via `mode`), subtracts only the common-slope size effect from the Procrustes coordinates 
+#so group differences are preserved. If allometry is not significant, 
+#it returns the original shapes unchanged, with attributes recording whether correction was applied,
+#the allometry P-value, and the fitted test model.
+
+#### 11.8 Test site, sex, and species on size-corrected shapes ####
 
 if(file.exists(residual_tests_cache)){
   residual_tests <- read_rds(residual_tests_cache)
 }else {
-  residual_tests <- gm_step11_8_test_residual_shapes_external(shape_size_adjusted, spec_meta)
+  residual_tests <- gm_step11_8_test_residual_shapes(shape_size_adjusted, spec_meta)
   write_rds(residual_tests, residual_tests_cache)
 }
 
 gdf_resid <- residual_tests$gdf_resid
 fit_resid_site <- residual_tests$fit_resid_site
 fit_resid_sex <- residual_tests$fit_resid_sex
-fit_resid_category <- residual_tests$fit_resid_category
+fit_resid_species <- residual_tests$fit_resid_species
 fit_resid_site_sex <- residual_tests$fit_resid_site_sex
-fit_resid_site_category <- residual_tests$fit_resid_site_category
-fit_resid_sex_category <- residual_tests$fit_resid_sex_category
-fit_resid_site_sex_category_add <- residual_tests$fit_resid_sex_category
+fit_resid_site_species <- residual_tests$fit_resid_site_species
+fit_resid_sex_species <- residual_tests$fit_resid_sex_species
+fit_resid_site_sex_species_add <- residual_tests$fit_resid_site_sex_species_add
 fit_resid_full <- residual_tests$fit_resid_full
+
+
+summary(fit_resid_full)
+summary(fit_resid_species)
 
 save_output(fit_resid_site, "site_resid", "csv")
 save_output(fit_resid_sex, "sex_resid", "csv")
-save_output(fit_resid_category, "category_resid", "csv")
-save_output(fit_resid_site_sex_category_add, "site_sex_category_add", "csv")
+save_output(fit_resid_species, "species_resid", "csv")
+save_output(fit_resid_site_sex_species_add, "site_sex_species_add", "csv")
+save_output(fit_resid_site_species, "site_species_resid", "csv")
+save_output(fit_resid_sex_species, "sex_species_resid", "csv")
 save_output(fit_resid_full, "full_resid", "csv")
 
 
 
 #### Pairwise Analyses ####
 
-#Note: Functions may take a long time to finish. These can be safely silenced out if analysis has already been done since results are saved as csvs
-#pairwise analysis (site and sex)
+# site x sex (interaction groups)
+pw_site_sex <- gm_step11_9_pairwise_analysis(
+  fit_resid_site_sex, spec_meta, c("site", "sex"))
 
-# pairwise_site_sex <- gm_step11_9_pairwise_analysis_site_sex(fit_resid_site_sex, spec_meta)
-# 
-# save_output(pairwise_site_sex$pairwise_test, "site_sex_resid_pairwise_stdist", "csv", "external", test.type = "stdist", p.adj = "holm")
-# save_output(pairwise_site_sex$pairwise_test, "site_sex_resid_pairwise_var", "csv", "external", test.type = "var", p.adj = "holm")
+summary(pw_site_sex$pairwise_test)
 
-#pairwise analysis (site)
 
-# pairwise_site <- gm_step11_9_pairwise_analysis_site(fit_resid_site_sex, fit_resid_sex, spec_meta = spec_meta)
-# 
-# save_output(pairwise_site$pairwise_test, "site_resid_pairwise_stdist", "csv", "external", test.type = "stdist", p.adj = "holm")
-# save_output(pairwise_site$pairwise_test, "site_resid_pairwise_var", "csv", "external", test.type = "var", p.adj = "holm")
 
-#pairwise analysis (sex)
+# species
+pw_species <- gm_step11_9_pairwise_analysis(
+  fit_resid_species, spec_meta, "species")
 
-# pairwise_sex <- gm_step11_9_pairwise_analysis_sex(fit_resid_site_sex, fit_resid_site, spec_meta)
-# 
-# save_output(pairwise_sex$pairwise_test, "sex_resid_pairwise_stdist", "csv", "external", test.type = "stdist", p.adj = "holm")
-# save_output(pairwise_sex$pairwise_test, "sex_resid_pairwise_var", "csv", "external", test.type = "var", p.adj = "holm")
+summary(pw_species$pairwise_test)
 
-#pairwise analysis (population)
-
-# pairwise_pop <- gm_step11_9_pairwise_analysis_pop(fit_resid_population, spec_meta)
-# 
-# save_output(pairwise_pop$pairwise_test, "pop_resid_pairwise_stdist", "csv", "external", test.type = "stdist", p.adj = "holm")
-# save_output(pairwise_pop$pairwise_test, "pop_resid_pairwise_var", "csv", "external", test.type = "var", p.adj = "holm")
-
-#NOTE: this pairwise analysis does not have a null model
-
-#how much does sex explain shape within each site?
-
-# pairwise_procDlm <- gm_step11_9_procrustes_per_site()
-# 
-# save_output(pairwise_procDlm$site_sex_interaction, "site_sex_resid_pairwise_grouped", "csv", "external")
+save_output()
 
 #### Repeat steps 4–10 using size-corrected shapes ####
 
-coords_tbl_resid <- gm_step4_tidy_coords_external(shape_size_adjusted)
+coords_tbl_resid <- gm_step4_tidy_coords(shape_size_adjusted)
 
-mean_shape_results_resid <- gm_step5_mean_shape_plot_external(
+mean_shape_results_resid <- gm_step5_mean_shape_plot(
   coords_tbl_resid,
   outline_edges,
   title = "Mean shape (size-corrected, red) with all aligned specimens"
@@ -392,58 +445,44 @@ outline_mean_tbl_resid <- mean_shape_results_resid$outline_mean_tbl
 mean_shape_plot_resid <- mean_shape_results_resid$plot
 mean_shape_plot_resid
 
-mean_shape_era_site_results_resid <- gm_step6_mean_shape_by_group_external(coords_tbl_resid, outline_edges)
-mean_shape_tbl_era_site_resid <- mean_shape_era_site_results_resid$mean_shape_tbl
-outline_mean_tbl_era_site_resid <- mean_shape_era_site_results_resid$outline_mean_tbl
-mean_shape_plot_era_site_resid <- mean_shape_era_site_results_resid$plot
-mean_shape_plot_era_site_resid
+mean_shape_results_resid_by_group <- lapply(names(mean_shape_group_specs), function(group_name) {
+  gm_step6_mean_shape_by_group(
+    coords_tbl_resid,
+    group = mean_shape_group_specs[[group_name]],
+    outline_edges = outline_edges,
+    facet_by = if (identical(group_name, "sex_species")) "species" else NULL,
+    color_by = if (identical(group_name, "sex_species")) "sex" else NULL
+  )
+})
+names(mean_shape_results_resid_by_group) <- names(mean_shape_group_specs)
 
-mean_shape_sex_results_resid <- gm_step6_mean_shape_by_group_sex(coords_tbl_resid, outline_edges)
-mean_shape_tbl_sex_resid <- mean_shape_sex_results_resid$mean_shape_tbl
-outline_mean_tbl_sex_resid <- mean_shape_sex_results_resid$outline_mean_tbl
-mean_shape_plot_sex_resid <- mean_shape_sex_results_resid$plot
-mean_shape_plot_sex_resid
+mean_shape_results_resid_by_group_unfaceted <- lapply(names(mean_shape_group_specs), function(group_name) {
+  gm_step6_mean_shape_by_group_unfaceted(
+    coords_tbl_resid,
+    group = mean_shape_group_specs[[group_name]],
+    outline_edges = outline_edges,
+    linewidth = 1,
+    linealpha = 0.5
+  )
+})
+names(mean_shape_results_resid_by_group_unfaceted) <- names(mean_shape_group_specs)
 
-mean_shape_era_site_results_resid_unfaceted <- gm_step6_mean_shape_by_group_external_unfaceted(coords_tbl_resid, outline_edges,
-                                                                                               linewidth = 1,
-                                                                                               linealpha = 0.5)
-mean_shape_tbl_era_site_resid_unfaceted <- mean_shape_era_site_results_resid_unfaceted$mean_shape_tbl
-outline_mean_tbl_era_site_resid_unfaceted <- mean_shape_era_site_results_resid_unfaceted$outline_mean_tbl
-mean_shape_plot_era_site_resid_unfaceted <- mean_shape_era_site_results_resid_unfaceted$plot
-mean_shape_plot_era_site_resid_unfaceted
+purrr::walk(names(mean_shape_group_specs), function(group_name) {
+  save_output(
+    mean_shape_results_resid_by_group[[group_name]]$plot,
+    paste0("mean_shape_", group_name),
+    "png", width = 4800, height = 2000
+  )
+  save_output(
+    mean_shape_results_resid_by_group_unfaceted[[group_name]]$plot,
+    paste0("mean_shape_", group_name, "_overlay"),
+    "png", width = 4800, height = 1500
+  )
+})
 
-mean_shape_sex_results_resid_unfaceted <- gm_step6_mean_shape_by_group_sex_unfaceted(coords_tbl_resid, outline_edges,
-                                                                                     linewidth = 1,
-                                                                                     linealpha = 0.5)
-mean_shape_tbl_sex_resid_unfaceted <- mean_shape_sex_results_resid_unfaceted$mean_shape_tbl
-outline_mean_tbl_sex_resid_unfaceted <- mean_shape_sex_results_resid_unfaceted$outline_mean_tbl
-mean_shape_plot_sex_resid_unfaceted <- mean_shape_sex_results_resid_unfaceted$plot
-mean_shape_plot_sex_resid_unfaceted
-
-
-
-# mean_shape_site_pairwise <- gm_step6_mean_shape_pairwise_comparison(coords_tbl_resid, outline_edges,
-#                                                                     linewidth = 1,
-#                                                                     linealpha = 0.5)
-# lapply(names(mean_shape_site_pairwise), function(nm) {
-#   save_output(
-#     object      = mean_shape_site_pairwise[[nm]],
-#     filename    = paste0("pairwise_", nm),
-#     type        = "png",
-#     width       = 4800,
-#     height      = 2000
-#   )
-# })
-
-save_output(mean_shape_plot_era_site_resid, "mean_shape_site", "png", "external", width = 4800, height = 2000)
-save_output(mean_shape_plot_sex_resid, "mean_shape_sex", "png", "external", width = 4800, height = 1200)
-
-save_output(mean_shape_plot_era_site_resid_unfaceted, "mean_shape_site_overlay", "png", "external", width = 4800, height = 1500)
-save_output(mean_shape_plot_sex_resid_unfaceted, "mean_shape_sex_overlay","png", "external", width = 4800, height = 1500)
-
-pca_results_resid <- gm_step7_pca_external(
+pca_results_resid <- gm_step7_pca(
   shape_size_adjusted,
-  gm_parse_specimen_external,
+  gm_parse_specimen,
   title = "PCA of size corrected fish shape (PC1 vs PC2)"
 )
 pca_resid <- pca_results_resid$pca
@@ -451,7 +490,7 @@ scores_tbl_resid <- pca_results_resid$scores_tbl
 plot_pca_resid <- pca_results_resid$plot_pca
 plot_pca_resid_34 <- pca_results_resid$plot_pca_34
 
-shape_pc_plots_resid <- gm_step8_pc_end_shapes_external(
+shape_pc_plots_resid <- gm_step8_pc_end_shapes(
   pca = pca_resid,
   outline_edges = outline_edges,
   mean_shape_tbl = mean_shape_tbl_resid,
@@ -460,7 +499,7 @@ shape_pc_plots_resid <- gm_step8_pc_end_shapes_external(
 
 consensus_resid <- geomorph::mshape(shape_size_adjusted)
 
-shape_corner_plots_resid <- gm_step9_corner_shapes_external(
+shape_corner_plots_resid <- gm_step9_corner_shapes(
   pca = pca_resid,
   consensus_mat = consensus_resid,
   outline_edges = outline_edges,
@@ -475,13 +514,13 @@ pca_layouts_resid <- gm_step10_arrange_pca_shapes(
 )
 pca_layouts_resid
 
-save_output(plot_pca_resid, "pca_site", "png", "external", width = 3500, height = 3000)
-save_output(pca_layouts_resid$full_layout, "pca_full_site", "png", "external", width = 5000, height = 3000)
+save_output(plot_pca_resid, "pca_site", "png", width = 3500, height = 3000)
+save_output(pca_layouts_resid$full_layout, "pca_full_site", "png", width = 5000, height = 3000)
 #PCA with sex
 
-pca_results_resid_sex <- gm_step7_pca_external_sex(
+pca_results_resid_sex <- gm_step7_pca_sex(
   shape_size_adjusted,
-  gm_parse_specimen_external,
+  gm_parse_specimen,
   title = "PCA of size corrected fish shape (PC1 vs PC2)"
 )
 pca_resid_sex <- pca_results_resid_sex$pca
@@ -489,7 +528,7 @@ scores_tbl_resid_sex <- pca_results_resid_sex$scores_tbl
 plot_pca_resid_sex <- pca_results_resid_sex$plot_pca
 plot_pca_resid_34_sex <- pca_results_resid_sex$plot_pca_34
 
-shape_pc_plots_resid_sex <- gm_step8_pc_end_shapes_external(
+shape_pc_plots_resid_sex <- gm_step8_pc_end_shapes(
   pca = pca_resid_sex,
   outline_edges = outline_edges,
   mean_shape_tbl = mean_shape_tbl_resid,
@@ -498,7 +537,7 @@ shape_pc_plots_resid_sex <- gm_step8_pc_end_shapes_external(
 
 consensus_resid <- geomorph::mshape(shape_size_adjusted)
 
-shape_corner_plots_resid_sex <- gm_step9_corner_shapes_external(
+shape_corner_plots_resid_sex <- gm_step9_corner_shapes(
   pca = pca_resid_sex,
   consensus_mat = consensus_resid,
   outline_edges = outline_edges,
@@ -513,14 +552,14 @@ pca_layouts_resid_sex <- gm_step10_arrange_pca_shapes(
 )
 pca_layouts_resid_sex
 
-save_output(plot_pca_resid_sex, "pca_big_sex", "png", "external", width = 3500, height = 3000)
-save_output(pca_layouts_resid_sex$full_layout, "pca_full_sex", "png", "external", width = 5000, height = 3000)
+save_output(plot_pca_resid_sex, "pca_big_sex", "png", width = 3500, height = 3000)
+save_output(pca_layouts_resid_sex$full_layout, "pca_full_sex", "png", width = 5000, height = 3000)
 
 #### PCA with site and sex ####
 
-pca_results_resid_sex_site <- gm_step7_pca_external_sex_site(
+pca_results_resid_sex_site <- gm_step7_pca_sex_site(
   shape_size_adjusted,
-  gm_parse_specimen_external,
+  gm_parse_specimen,
   title = "PCA of size corrected fish shape (PC1 vs PC2)"
 )
 pca_resid_sex_site <- pca_results_resid_sex_site$pca
@@ -528,7 +567,7 @@ scores_tbl_resid_sex_site <- pca_results_resid_sex_site$scores_tbl
 plot_pca_resid_sex_site <- pca_results_resid_sex_site$plot_pca
 plot_pca_resid_34_sex_site <- pca_results_resid_sex_site$plot_pca_34
 
-shape_pc_plots_resid_sex_site <- gm_step8_pc_end_shapes_external(
+shape_pc_plots_resid_sex_site <- gm_step8_pc_end_shapes(
   pca = pca_resid_sex_site,
   outline_edges = outline_edges,
   mean_shape_tbl = mean_shape_tbl_resid,
@@ -537,7 +576,7 @@ shape_pc_plots_resid_sex_site <- gm_step8_pc_end_shapes_external(
 
 consensus_resid <- geomorph::mshape(shape_size_adjusted)
 
-shape_corner_plots_resid_sex_site <- gm_step9_corner_shapes_external(
+shape_corner_plots_resid_sex_site <- gm_step9_corner_shapes(
   pca = pca_resid_sex_site,
   consensus_mat = consensus_resid,
   outline_edges = outline_edges,
@@ -552,40 +591,40 @@ pca_layouts_resid_sex_site <- gm_step10_arrange_pca_shapes(
 )
 pca_layouts_resid_sex_site
 
-save_output(plot_pca_resid_sex_site, "pca_big_sex_site", "png", "external", width = 3500, height = 3000)
-save_output(pca_layouts_resid_sex_site$full_layout, "pca_full_sex_site", "png", "external", width = 5000, height = 3000)
-save_output(pca_layouts_resid_sex_site$shapes_only, "pca_full_sex_site_shapes", "png", "external", width = 5000, height = 3000)
+save_output(plot_pca_resid_sex_site, "pca_big_sex_site", "png", width = 3500, height = 3000)
+save_output(pca_layouts_resid_sex_site$full_layout, "pca_full_sex_site", "png", width = 5000, height = 3000)
+save_output(pca_layouts_resid_sex_site$shapes_only, "pca_full_sex_site_shapes", "png", width = 5000, height = 3000)
 
-#### PCA with category and category interactions ####
+#### PCA with species and species interactions ####
 
-pca_group_specs <- list(
-  category = "category",
-  site_category = c("site", "category"),
-  sex_category = c("sex", "category")
+pca_species_group_specs <- list(
+  species_sex = c("species", "sex"),
+  species_site = c("species", "site"),
+  site_sex = c("site", "sex")
 )
 
-pca_results_resid_category <- lapply(names(pca_group_specs), function(group_name) {
-  gm_step7_pca_external_category(
+pca_results_resid_species <- lapply(names(pca_species_group_specs), function(group_name) {
+  gm_step7_pca_species(
     shape_size_adjusted,
     spec_meta,
-    group_vars = pca_group_specs[[group_name]],
+    group_vars = pca_species_group_specs[[group_name]],
     title = paste("PCA of size-corrected shape by", gsub("_", " and ", group_name))
   )
 })
-names(pca_results_resid_category) <- names(pca_group_specs)
+names(pca_results_resid_species) <- names(pca_species_group_specs)
 
-for (group_name in names(pca_results_resid_category)) {
-  pca_result <- pca_results_resid_category[[group_name]]
+for (group_name in names(pca_results_resid_species)) {
+  pca_result <- pca_results_resid_species[[group_name]]
   group_suffix <- paste0("_", group_name)
 
-  shape_pc_plots <- gm_step8_pc_end_shapes_external(
+  shape_pc_plots <- gm_step8_pc_end_shapes(
     pca = pca_result$pca,
     outline_edges = outline_edges,
     mean_shape_tbl = mean_shape_tbl_resid,
     outline_mean_tbl = outline_mean_tbl_resid
   )
 
-  shape_corner_plots <- gm_step9_corner_shapes_external(
+  shape_corner_plots <- gm_step9_corner_shapes(
     pca = pca_result$pca,
     consensus_mat = consensus_resid,
     outline_edges = outline_edges,
@@ -598,49 +637,50 @@ for (group_name in names(pca_results_resid_category)) {
     shapes_pc = shape_pc_plots,
     corner_shapes = shape_corner_plots
   )
-  pca_results_resid_category[[group_name]]$layout <- pca_layout
+  pca_results_resid_species[[group_name]]$layout <- pca_layout
 
   save_output(
     pca_result$plot_pca,
     paste0("pca_big", group_suffix),
-    "png", "external", width = 3500, height = 3000
+    "png", width = 3500, height = 3000
   )
   save_output(
     pca_layout$full_layout,
     paste0("pca_full", group_suffix),
-    "png", "external", width = 5000, height = 3000
+    "png", width = 5000, height = 3000
   )
   save_output(
     pca_result$plot_pca_34,
     paste0("pca_34", group_suffix),
-    "png", "external", width = 3500, height = 3000
+    "png", width = 3500, height = 3000
   )
 #   save_output(
 #     pca_result$plot_pca_56,
 #     paste0("pca_56", group_suffix),
-#     "png", "external", width = 3500, height = 3000
+#     "png", width = 3500, height = 3000
 #   )
 }
 
 #### CVA with interactions ####
 
-cva_group_specs <- list(
-  category = "category",
-  site_sex = c("sex", "site")
+cva_species_group_specs <- list(
+  species_sex = c("species", "sex"),
+  species_site = c("species", "site"),
+  site_sex = c("site", "sex")
 )
 
-cva_results_resid_category <- lapply(names(cva_group_specs), function(group_name) {
-  gm_step12_cva_category(
+cva_results_resid_species <- lapply(names(cva_species_group_specs), function(group_name) {
+  gm_step12_cva_species(
     shape_size_adjusted,
     spec_meta,
-    group_vars = cva_group_specs[[group_name]],
+    group_vars = cva_species_group_specs[[group_name]],
     title = paste("CVA of size-corrected shape by", gsub("_", " and ", group_name))
   )
 })
-names(cva_results_resid_category) <- names(cva_group_specs)
+names(cva_results_resid_species) <- names(cva_species_group_specs)
 
-for (group_name in names(cva_results_resid_category)) {
-  cva_result <- cva_results_resid_category[[group_name]]
+for (group_name in names(cva_results_resid_species)) {
+  cva_result <- cva_results_resid_species[[group_name]]
   group_suffix <- paste0("_", group_name)
 
   shape_cv_plots <- gm_step13_cva_end_shapes(
@@ -658,22 +698,22 @@ for (group_name in names(cva_results_resid_category)) {
     shapes_cv = shape_cv_plots,
     corner_shapes = shape_cv_corner_plots
   )
-  cva_results_resid_category[[group_name]]$layout <- cva_layout
+  cva_results_resid_species[[group_name]]$layout <- cva_layout
 
   save_output(
     cva_result$plot,
     paste0("cva_big", group_suffix),
-    "png", "external", width = 3500, height = 3000
+    "png", width = 3500, height = 3000
   )
   save_output(
     cva_layout$full_layout,
     paste0("cva_full", group_suffix),
-    "png", "external", width = 5000, height = 3000
+    "png", width = 5000, height = 3000
   )
   # save_output(
   #   cva_layout$shapes_only,
   #   paste0("cva_shapes", group_suffix),
-  #   "png", "external", width = 5000, height = 3000
+  #   "png", width = 5000, height = 3000
   # )
 }
 
@@ -691,15 +731,15 @@ write_rds(
 
 write_rds(
   shape_size_adjusted,
-  file = path_coords_ext
+  file = path_coords
 )
 
 write_rds(
   Y,
-  file = path_raw_coords_ext
+  file = path_raw_coords
 )
 
 write_rds(
   gdf,
-  file = path_gdf_ext
+  file = path_gdf
 )

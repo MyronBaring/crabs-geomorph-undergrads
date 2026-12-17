@@ -1,8 +1,8 @@
 # ============================================================
 #  Morphometric analysis of traditional measurements
-#  - Univariate ANOVA per trait (Site * Sex)
+#  - Univariate ANOVA per trait (Site * Sex, Species, Species * Sex)
 #  - Diagnostic plots (residuals, QQ, scale-location, hist)
-#  - MANOVA (Pillai / Wilks) for the multivariate interaction
+#  - MANOVA (Wilks) for Site * Sex, Species, and Species * Sex
 #  - PCA (log10 traits, scaled)
 #  - CVA (canonical variate analysis) on Site x Sex groups
 #  - Site x Sex interaction plots
@@ -23,6 +23,9 @@ library(car)      # Anova(), leveneTest(), Manova()
 library(MASS)     # lda() for CVA
 library(broom)    # augment() / tidy()
 library(patchwork) # multi-panel diagnostic plots
+library(emmeans)
+library(multcomp)
+library(ggbeeswarm)
 
 # ------------------------------------------------------------
 # 1. Read and tidy the data
@@ -36,6 +39,13 @@ morph <- read_excel("../data/trad_morphometrics.xlsx",
   mutate(
     Site = factor(Site),
     Sex  = factor(Sex, levels = c("Male", "Female")),
+    Species = str_sub(Specimen_ID, 4,4),
+    Species = case_when(
+      Species == "T" ~ "tranquebarica",
+      Species == "S" ~ "serrata",
+      Species == "O" ~ "olivacea",
+      Species == "U" ~ "unknown"
+    ),
     across(all_of(trait_cols), as.numeric)
   ) %>%
   # OPTIONAL: drop the two specimens flagged "para"
@@ -56,9 +66,66 @@ lm_multi <- lm(cbind(log_FMSH, log_FW, log_ICW, log_SW, log_3PL, log_PL) ~
                data = morph)
 
 # Wilks' lambda via stats::manova
-manova_results <- summary(manova(cbind(log_FMSH, log_FW, log_ICW, log_SW, log_3PL, log_PL) ~
+manova_results_site_sex <- summary(manova(cbind(log_FMSH, log_FW, log_ICW, log_SW, log_3PL, log_PL) ~
                  Site * Sex, data = morph),
         test = "Wilks")
+
+manova_results_tbl <- manova_results_site_sex$stats %>%
+  as.data.frame() %>%
+  mutate(
+    sig = case_when(
+      `Pr(>F)` < 0.001 ~ "***",
+      `Pr(>F)` < 0.01  ~ "**",
+      `Pr(>F)` < 0.05  ~ "*",
+      `Pr(>F)` < 0.1   ~ ".",
+      TRUE             ~ ""
+    )
+  )
+
+lm_multi <- lm(cbind(log_FMSH, log_FW, log_ICW, log_SW, log_3PL, log_PL) ~
+                 Species * Sex,
+               data = morph)
+
+# Wilks' lambda via stats::manova
+manova_results_sp_sex <- summary(manova(cbind(log_FMSH, log_FW, log_ICW, log_SW, log_3PL, log_PL) ~
+                                   Species * Sex, data = morph),
+                          test = "Wilks")
+
+manova_results_sp_sex_tbl <- manova_results_sp_sex$stats %>%
+  as.data.frame() %>%
+  mutate(
+    sig = case_when(
+      `Pr(>F)` < 0.001 ~ "***",
+      `Pr(>F)` < 0.01  ~ "**",
+      `Pr(>F)` < 0.05  ~ "*",
+      `Pr(>F)` < 0.1   ~ ".",
+      TRUE             ~ ""
+    )
+  )
+
+manova_results_species <- summary(
+  manova(
+    cbind(log_FMSH, log_FW, log_ICW, log_SW, log_3PL, log_PL) ~ Species,
+    data = morph
+  ),
+  test = "Wilks"
+)
+
+manova_results_species_tbl <- manova_results_species$stats %>%
+  as.data.frame() %>%
+  mutate(
+    sig = case_when(
+      `Pr(>F)` < 0.001 ~ "***",
+      `Pr(>F)` < 0.01 ~ "**",
+      `Pr(>F)` < 0.05 ~ "*",
+      `Pr(>F)` < 0.1 ~ ".",
+      TRUE ~ ""
+    )
+  )
+
+manova_results <- summary(manova(cbind(log_FMSH, log_FW, log_ICW, log_SW, log_3PL, log_PL) ~
+                                   Site * Sex, data = morph),
+                          test = "Wilks")
 
 manova_results_tbl <- manova_results$stats %>%
   as.data.frame() %>%
@@ -73,6 +140,8 @@ manova_results_tbl <- manova_results$stats %>%
   )
 
 write_csv(manova_results_tbl, "../results/trad_morph_results.csv")
+write_csv(manova_results_species_tbl, "../results/trad_morph_species_manova.csv")
+write_csv(manova_results_sp_sex_tbl, "../results/trad_morph_species_sex_manova.csv")
 
 # Diagnostic plots
 
@@ -204,3 +273,479 @@ morph %>%
             across(all_of(trait_cols), list(mean = mean, sd = sd)),
             .groups = "drop") %>%
   print(n = Inf)
+
+# ------------------------------------------------------------
+# 9. Per-dimension analysis and plots (adapted from
+#    analyze_body_dimensions.R)
+# ------------------------------------------------------------
+plot_trad_dimension <- function(
+  emmean_tbl,
+  raw_data,
+  metric,
+  x_var = "Site",
+  color_var = "Sex",
+  include_raw = TRUE
+) {
+  emmeans_data <- as_tibble(emmean_tbl) %>%
+    mutate(.group = str_trim(.group))
+  dodge <- position_dodge(width = 0.65)
+
+  plot <- ggplot()
+
+  if (include_raw) {
+    raw_layer <- if (is.null(color_var)) {
+      ggbeeswarm::geom_beeswarm(
+        data = raw_data,
+        aes(x = .data[[x_var]], y = value),
+        alpha = 0.4,
+        size = 1,
+        show.legend = FALSE
+      )
+    } else {
+      ggbeeswarm::geom_beeswarm(
+        data = raw_data,
+        aes(
+          x = .data[[x_var]],
+          y = value,
+          colour = .data[[color_var]],
+          group = .data[[color_var]]
+        ),
+        dodge.width = 0.65,
+        alpha = 0.4,
+        size = 1,
+        show.legend = FALSE
+      )
+    }
+    plot <- plot + raw_layer
+  }
+
+  if (is.null(color_var)) {
+    plot <- plot +
+      geom_errorbar(
+        data = emmeans_data,
+        aes(x = .data[[x_var]], ymin = lower.CL, ymax = upper.CL),
+        width = 0.2
+      ) +
+      geom_point(
+        data = emmeans_data,
+        aes(x = .data[[x_var]], y = emmean),
+        size = 2.5
+      ) +
+      geom_text(
+        data = emmeans_data,
+        aes(x = .data[[x_var]], y = upper.CL, label = .group),
+        vjust = -0.5
+      )
+  } else {
+    plot <- plot +
+      geom_errorbar(
+        data = emmeans_data,
+        aes(
+          x = .data[[x_var]],
+          ymin = lower.CL,
+          ymax = upper.CL,
+          colour = .data[[color_var]],
+          group = .data[[color_var]]
+        ),
+        width = 0.2,
+        position = dodge
+      ) +
+      geom_point(
+        data = emmeans_data,
+        aes(
+          x = .data[[x_var]],
+          y = emmean,
+          colour = .data[[color_var]],
+          group = .data[[color_var]]
+        ),
+        size = 2.5,
+        position = dodge
+      ) +
+      geom_text(
+        data = emmeans_data,
+        aes(
+          x = .data[[x_var]],
+          y = upper.CL,
+          label = .group,
+          group = .data[[color_var]]
+        ),
+        vjust = -0.5,
+        position = dodge
+      )
+  }
+
+  plot +
+    labs(
+      title = str_replace_all(metric, "_", " ") %>% str_to_title(),
+      x = NULL,
+      y = "Measurement (cm)",
+      colour = if (is.null(color_var)) NULL else stringr::str_to_title(color_var)
+    ) +
+    theme_classic() +
+    theme(axis.text.x = element_text(angle = 30, hjust = 1))
+}
+
+plot_trad_dimension_diagnostics <- function(model, metric) {
+  diagnostic_data <- tibble(
+    .fitted = stats::fitted(model),
+    .resid = stats::residuals(model),
+    .std.resid = stats::rstandard(model)
+  )
+
+  residual_fit <- ggplot(diagnostic_data, aes(.fitted, .resid)) +
+    geom_point(alpha = 0.7) +
+    geom_hline(yintercept = 0, linetype = 2, colour = "red") +
+    labs(title = "Residuals vs fitted", x = "Fitted", y = "Residual") +
+    theme_bw()
+
+  normal_qq <- ggplot(diagnostic_data, aes(sample = .std.resid)) +
+    stat_qq() +
+    stat_qq_line() +
+    labs(title = "Normal Q-Q", x = "Theoretical quantiles", y = "Standardized residual") +
+    theme_bw()
+
+  scale_location <- ggplot(diagnostic_data, aes(.fitted, sqrt(abs(.std.resid)))) +
+    geom_point(alpha = 0.7) +
+    labs(title = "Scale-location", x = "Fitted", y = "Sqrt absolute standardized residual") +
+    theme_bw()
+
+  residual_histogram <- ggplot(diagnostic_data, aes(.resid)) +
+    geom_histogram(bins = 15, fill = "grey80", colour = "white") +
+    labs(title = "Residual distribution", x = "Residual", y = "Count") +
+    theme_bw()
+
+  (residual_fit | normal_qq) /
+    (scale_location | residual_histogram) +
+    plot_annotation(
+      title = str_replace_all(metric, "_", " ") %>% str_to_title()
+    )
+}
+
+trad_dimensions_long <- morph %>%
+  dplyr::select(Site, Sex, Species, Specimen_ID, all_of(trait_cols)) %>%
+  pivot_longer(
+    cols = all_of(trait_cols),
+    names_to = "metric",
+    values_to = "value"
+  ) %>%
+  filter(is.finite(value))
+
+analyzed_trad_dimensions <- trad_dimensions_long %>%
+  group_by(metric) %>%
+  nest() %>%
+  mutate(
+    model = map(data, ~ aov(value ~ Site * Sex, data = .x)),
+    emmeans = map(
+      model,
+      ~ multcomp::cld(
+        emmeans::emmeans(.x, ~ Site * Sex),
+        Letters = LETTERS
+      )
+    ),
+    anova_table = map(model, broom::tidy),
+    species_model = map(data, ~ aov(value ~ Species, data = .x)),
+    species_anova_table = map(species_model, broom::tidy),
+    species_emmeans = map(
+      species_model,
+      ~ multcomp::cld(
+        emmeans::emmeans(.x, ~ Species),
+        Letters = LETTERS
+      )
+    ),
+    species_sex_model = map(data, ~ aov(value ~ Species * Sex, data = .x)),
+    species_sex_anova_table = map(species_sex_model, broom::tidy),
+    species_sex_emmeans = map(
+      species_sex_model,
+      ~ multcomp::cld(
+        emmeans::emmeans(.x, ~ Species * Sex),
+        Letters = LETTERS
+      )
+    ),
+    diagnostics = map2(model, metric, plot_trad_dimension_diagnostics),
+    species_diagnostics = map2(
+      species_model,
+      metric,
+      plot_trad_dimension_diagnostics
+    ),
+    species_sex_diagnostics = map2(
+      species_sex_model,
+      metric,
+      plot_trad_dimension_diagnostics
+    ),
+    plot_with_raw = pmap(
+      list(emmeans, data, metric),
+      ~ plot_trad_dimension(..1, ..2, ..3, include_raw = TRUE)
+    ),
+    plot_no_raw = pmap(
+      list(emmeans, data, metric),
+      ~ plot_trad_dimension(..1, ..2, ..3, include_raw = FALSE)
+    ),
+    species_plot_with_raw = pmap(
+      list(species_emmeans, data, metric),
+      ~ plot_trad_dimension(
+        ..1, ..2, ..3,
+        x_var = "Species",
+        color_var = NULL,
+        include_raw = TRUE
+      )
+    ),
+    species_plot_no_raw = pmap(
+      list(species_emmeans, data, metric),
+      ~ plot_trad_dimension(
+        ..1, ..2, ..3,
+        x_var = "Species",
+        color_var = NULL,
+        include_raw = FALSE
+      )
+    ),
+    species_sex_plot_with_raw = pmap(
+      list(species_sex_emmeans, data, metric),
+      ~ plot_trad_dimension(
+        ..1, ..2, ..3,
+        x_var = "Species",
+        color_var = "Sex",
+        include_raw = TRUE
+      )
+    ),
+    species_sex_plot_no_raw = pmap(
+      list(species_sex_emmeans, data, metric),
+      ~ plot_trad_dimension(
+        ..1, ..2, ..3,
+        x_var = "Species",
+        color_var = "Sex",
+        include_raw = FALSE
+      )
+    )
+  ) %>%
+  ungroup()
+
+trad_dimensions_anova_table <- analyzed_trad_dimensions %>%
+  dplyr::select(metric, anova_table) %>%
+  unnest(anova_table) %>%
+  filter(term != "Residuals") %>%
+  mutate(
+    sig = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01 ~ "**",
+      p.value < 0.05 ~ "*",
+      p.value < 0.1 ~ ".",
+      TRUE ~ ""
+    )
+  )
+
+trad_dimensions_emmeans <- analyzed_trad_dimensions %>%
+  dplyr::select(metric, emmeans) %>%
+  unnest(emmeans) %>%
+  mutate(.group = str_trim(.group))
+
+trad_dimensions_species_anova <- analyzed_trad_dimensions %>%
+  dplyr::select(metric, species_anova_table) %>%
+  unnest(species_anova_table) %>%
+  filter(term != "Residuals") %>%
+  mutate(
+    sig = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01 ~ "**",
+      p.value < 0.05 ~ "*",
+      p.value < 0.1 ~ ".",
+      TRUE ~ ""
+    )
+  )
+
+trad_dimensions_species_emmeans <- analyzed_trad_dimensions %>%
+  dplyr::select(metric, species_emmeans) %>%
+  unnest(species_emmeans) %>%
+  mutate(.group = str_trim(.group))
+
+trad_dimensions_species_sex_anova <- analyzed_trad_dimensions %>%
+  dplyr::select(metric, species_sex_anova_table) %>%
+  unnest(species_sex_anova_table) %>%
+  filter(term != "Residuals") %>%
+  mutate(
+    sig = case_when(
+      p.value < 0.001 ~ "***",
+      p.value < 0.01 ~ "**",
+      p.value < 0.05 ~ "*",
+      p.value < 0.1 ~ ".",
+      TRUE ~ ""
+    )
+  )
+
+trad_dimensions_species_sex_emmeans <- analyzed_trad_dimensions %>%
+  dplyr::select(metric, species_sex_emmeans) %>%
+  unnest(species_sex_emmeans) %>%
+  mutate(.group = str_trim(.group))
+
+overall_dimension_means <- trad_dimensions_long %>%
+  group_by(metric) %>%
+  summarise(
+    overall_mean = mean(value),
+    n_total = n(),
+    .groups = "drop"
+  )
+
+trad_dimensions_vs_overall <- trad_dimensions_emmeans %>%
+  left_join(overall_dimension_means, by = "metric") %>%
+  mutate(
+    diff_from_overall = emmean - overall_mean,
+    pct_diff = diff_from_overall / overall_mean * 100,
+    pct_diff_lower = (lower.CL - overall_mean) / overall_mean * 100,
+    pct_diff_upper = (upper.CL - overall_mean) / overall_mean * 100
+  ) %>%
+  relocate(metric, Site, Sex, overall_mean, n_total)
+
+trad_dimension_raw_pct <- trad_dimensions_long %>%
+  left_join(overall_dimension_means, by = "metric") %>%
+  mutate(pct_diff = (value - overall_mean) / overall_mean * 100)
+
+trad_dimensions_pct_diff_plot <- ggplot(
+  trad_dimensions_vs_overall,
+  aes(x = Site, y = pct_diff, fill = Sex)
+) +
+  geom_col(position = position_dodge(0.8), width = 0.7) +
+  geom_point(
+    data = trad_dimension_raw_pct,
+    aes(x = Site, y = pct_diff, group = Sex),
+    colour = "grey20",
+    size = 0.8,
+    alpha = 0.25,
+    position = position_jitterdodge(jitter.width = 0.12, dodge.width = 0.8),
+    inherit.aes = FALSE,
+    show.legend = FALSE
+  ) +
+  geom_errorbar(
+    aes(ymin = pct_diff_lower, ymax = pct_diff_upper, group = Sex),
+    width = 0.2,
+    position = position_dodge(0.8)
+  ) +
+  geom_text(
+    aes(y = pct_diff_upper, label = .group, group = Sex),
+    vjust = -0.5,
+    position = position_dodge(0.8)
+  ) +
+  geom_hline(yintercept = 0, linetype = 2) +
+  facet_wrap(~metric, scales = "free_y", ncol = 3) +
+  labs(
+    title = "Traditional dimensions relative to their overall means",
+    x = NULL,
+    y = "Percent difference from overall mean (%)",
+    fill = "Sex"
+  ) +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+write_csv(trad_dimensions_anova_table, "../results/trad_dimensions_anova.csv")
+write_csv(trad_dimensions_emmeans, "../results/trad_dimensions_emmeans.csv")
+write_csv(trad_dimensions_species_anova, "../results/trad_dimensions_species_anova.csv")
+write_csv(trad_dimensions_species_emmeans, "../results/trad_dimensions_species_emmeans.csv")
+write_csv(trad_dimensions_species_sex_anova, "../results/trad_dimensions_species_sex_anova.csv")
+write_csv(trad_dimensions_species_sex_emmeans, "../results/trad_dimensions_species_sex_emmeans.csv")
+write_csv(trad_dimensions_vs_overall, "../results/trad_dimensions_vs_overall_mean.csv")
+
+qc_output_dir <- "../plots/traditional/qc"
+dir.create(qc_output_dir, recursive = TRUE, showWarnings = FALSE)
+
+trad_dimensions_with_raw <- analyzed_trad_dimensions$plot_with_raw %>%
+  wrap_plots(ncol = 3) +
+  plot_annotation(tag_levels = "A")
+trad_dimensions_no_raw <- analyzed_trad_dimensions$plot_no_raw %>%
+  wrap_plots(ncol = 3) +
+  plot_annotation(tag_levels = "A")
+trad_dimensions_species_with_raw <- analyzed_trad_dimensions$species_plot_with_raw %>%
+  wrap_plots(ncol = 3) +
+  plot_annotation(tag_levels = "A")
+trad_dimensions_species_no_raw <- analyzed_trad_dimensions$species_plot_no_raw %>%
+  wrap_plots(ncol = 3) +
+  plot_annotation(tag_levels = "A")
+trad_dimensions_species_sex_with_raw <- analyzed_trad_dimensions$species_sex_plot_with_raw %>%
+  wrap_plots(ncol = 3) +
+  plot_annotation(tag_levels = "A")
+trad_dimensions_species_sex_no_raw <- analyzed_trad_dimensions$species_sex_plot_no_raw %>%
+  wrap_plots(ncol = 3) +
+  plot_annotation(tag_levels = "A")
+
+ggsave(
+  "../plots/traditional/trad_dimensions_with_raw.png",
+  plot = trad_dimensions_with_raw,
+  height = 8,
+  width = 12,
+  dpi = 300
+)
+ggsave(
+  "../plots/traditional/trad_dimensions_no_raw.png",
+  plot = trad_dimensions_no_raw,
+  height = 8,
+  width = 12,
+  dpi = 300
+)
+ggsave(
+  "../plots/traditional/trad_dimensions_pct_diff_overall.png",
+  plot = trad_dimensions_pct_diff_plot,
+  height = 8,
+  width = 12,
+  dpi = 300
+)
+ggsave(
+  "../plots/traditional/trad_dimensions_species_with_raw.png",
+  plot = trad_dimensions_species_with_raw,
+  height = 8,
+  width = 12,
+  dpi = 300
+)
+ggsave(
+  "../plots/traditional/trad_dimensions_species_no_raw.png",
+  plot = trad_dimensions_species_no_raw,
+  height = 8,
+  width = 12,
+  dpi = 300
+)
+ggsave(
+  "../plots/traditional/trad_dimensions_species_sex_with_raw.png",
+  plot = trad_dimensions_species_sex_with_raw,
+  height = 8,
+  width = 12,
+  dpi = 300
+)
+ggsave(
+  "../plots/traditional/trad_dimensions_species_sex_no_raw.png",
+  plot = trad_dimensions_species_sex_no_raw,
+  height = 8,
+  width = 12,
+  dpi = 300
+)
+
+walk2(
+  analyzed_trad_dimensions$metric,
+  analyzed_trad_dimensions$diagnostics,
+  ~ ggsave(
+    file.path(qc_output_dir, paste0("trad_dimensions_qc_", .x, ".png")),
+    plot = .y,
+    height = 8,
+    width = 10,
+    dpi = 300
+  )
+)
+
+walk2(
+  analyzed_trad_dimensions$metric,
+  analyzed_trad_dimensions$species_diagnostics,
+  ~ ggsave(
+    file.path(qc_output_dir, paste0("trad_dimensions_species_qc_", .x, ".png")),
+    plot = .y,
+    height = 8,
+    width = 10,
+    dpi = 300
+  )
+)
+
+walk2(
+  analyzed_trad_dimensions$metric,
+  analyzed_trad_dimensions$species_sex_diagnostics,
+  ~ ggsave(
+    file.path(qc_output_dir, paste0("trad_dimensions_species_sex_qc_", .x, ".png")),
+    plot = .y,
+    height = 8,
+    width = 10,
+    dpi = 300
+  )
+)
